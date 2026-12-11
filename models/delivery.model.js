@@ -94,6 +94,20 @@ deliverySchema.index({
     createdAt: -1,
 });
 
+
+deliverySchema.index({
+  instagramAccountId: 1,
+  createdAt: -1,
+  _id: -1,
+});
+
+deliverySchema.index({
+  instagramAccountId: 1,
+  status: 1,
+  createdAt: -1,
+  _id: -1,
+});
+
 module.exports = mongoose.model(
     "Delivery",
     deliverySchema
