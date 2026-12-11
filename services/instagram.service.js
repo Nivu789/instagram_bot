@@ -22,6 +22,37 @@ const getInstagramAccounts = async () => {
   return response.data;
 };
 
+
+const subscribeToWebhooks = async () => {
+  const response = await instagramApi.post(
+    `/${process.env.INSTAGRAM_ACCOUNT_ID}/subscribed_apps`,
+    {
+      subscribed_fields: "comments",
+    }
+  );
+
+  return response.data;
+};
+
+
+const sendPrivateReply = async (commentId, message) => {
+  const response = await instagramApi.post(
+    `/${process.env.INSTAGRAM_ACCOUNT_ID}/messages`,
+    {
+      recipient: {
+        comment_id: commentId,
+      },
+      message: {
+        text: message,
+      },
+    }
+  );
+
+  return response.data;
+};
+
 module.exports = {
   getInstagramAccounts,
+  subscribeToWebhooks,
+  sendPrivateReply,
 };
