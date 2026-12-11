@@ -51,8 +51,53 @@ const sendPrivateReply = async (commentId, message) => {
   return response.data;
 };
 
+
+const getInstagramMedia = async ({
+  limit = 20,
+  after,
+} = {}) => {
+  const response = await instagramApi.get(
+    `/${process.env.INSTAGRAM_ACCOUNT_ID}/media`,
+    {
+      params: {
+        fields: [
+          "id",
+          "caption",
+          "media_type",
+          "media_product_type",
+          "media_url",
+          "thumbnail_url",
+          "permalink",
+          "timestamp",
+          "comments_count",
+          "like_count",
+        ].join(","),
+
+        limit,
+
+        ...(after && { after }),
+      },
+    }
+  );
+
+  return response.data;
+};
+
+const sendPublicReply = async (commentId, message) => {
+  const response = await instagramApi.post(
+    `/${commentId}/replies`,
+    {
+      message,
+    }
+  );
+
+  return response.data;
+};
+
 module.exports = {
   getInstagramAccounts,
   subscribeToWebhooks,
   sendPrivateReply,
+  getInstagramMedia,
+  sendPublicReply,
 };

@@ -6,6 +6,7 @@ const connectDB = require("./config/database");
 
 const webhookRoutes = require("./routes/webhook.routes");
 const automationRoutes = require("./routes/automation.routes");
+const mediaRoutes = require("./routes/media.routes");
 
 const Automation = require("./models/automation.model");
 const Delivery = require("./models/delivery.model");
@@ -38,6 +39,12 @@ app.use(
   "/api/automations",
   authenticateAdmin,
   automationRoutes
+);
+
+app.use(
+  "/api/media",
+  authenticateAdmin,
+  mediaRoutes
 );
 
 // Global error handler

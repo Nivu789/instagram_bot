@@ -1,7 +1,10 @@
 const Automation = require("../models/automation.model");
 const Delivery = require("../models/delivery.model");
 
-const { sendPrivateReply } = require("./instagram.service");
+const {
+  sendPrivateReply,
+  sendPublicReply,
+} = require("./instagram.service");
 
 const processWebhook = async (body) => {
   if (body.object !== "instagram") return;
@@ -117,6 +120,13 @@ const processComment = async (
     error: null,
   });
 
+  await processPublicReply(
+  automation,
+  delivery,
+  commentId,
+  username
+);
+
   console.log("DM sent successfully:", {
     automationId: automation._id,
     commentId,
@@ -135,6 +145,58 @@ const generateMessage = (automation, user) => {
     /\{\{(productLink|username)\}\}/g,
     (_, key) => variables[key]
   );
+};
+
+
+const processPublicReply = async (
+  automation,
+  delivery,
+  commentId,
+  username
+) => {
+  if (
+    !automation.publicReply?.enabled ||
+    !automation.publicReply?.message?.trim()
+  ) {
+    return;
+  }
+
+  const message = automation.publicReply.message.replace(
+    /\{\{username\}\}/g,
+    () => username || "there"
+  );
+
+  await Delivery.findByIdAndUpdate(delivery._id, {
+    "publicReply.status": "pending",
+  });
+
+  let response;
+
+  try {
+    response = await sendPublicReply(commentId, message);
+  } catch (error) {
+    const errorMessage =
+      error.response?.data?.error?.message ||
+      error.message;
+
+    await Delivery.findByIdAndUpdate(delivery._id, {
+      "publicReply.status": "failed",
+      "publicReply.error": errorMessage,
+    });
+
+    console.error("Public reply failed:", errorMessage);
+
+    return;
+  }
+
+  await Delivery.findByIdAndUpdate(delivery._id, {
+    "publicReply.status": "sent",
+    "publicReply.replyId": response.id,
+    "publicReply.sentAt": new Date(),
+    "publicReply.error": null,
+  });
+
+  console.log("Public reply sent:", response.id);
 };
 
 module.exports = {
