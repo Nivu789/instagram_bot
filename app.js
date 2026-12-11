@@ -11,6 +11,10 @@ const mediaRoutes = require("./routes/media.routes");
 const deliveryRoutes = require("./routes/delivery.routes");
 const analyticsRoutes = require("./routes/analytics.routes");
 
+const settingsRoutes = require(
+  "./routes/settings.routes"
+);
+
 const Automation = require("./models/automation.model");
 const Delivery = require("./models/delivery.model");
 
@@ -60,6 +64,12 @@ app.use(
   "/api/analytics",
   authenticateAdmin,
   analyticsRoutes
+);
+
+app.use(
+  "/api/settings",
+  authenticateAdmin,
+  settingsRoutes
 );
 
 // Global error handler

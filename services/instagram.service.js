@@ -94,10 +94,47 @@ const sendPublicReply = async (commentId, message) => {
   return response.data;
 };
 
+const getInstagramProfile = async () => {
+  const accountId =
+    process.env.INSTAGRAM_ACCOUNT_ID;
+
+  const response = await instagramApi.get(
+    `/${accountId}`,
+    {
+      params: {
+        fields: [
+          "id",
+          "username",
+          "name",
+          "profile_picture_url",
+          "followers_count",
+          "follows_count",
+          "media_count",
+        ].join(","),
+      },
+    }
+  );
+
+  return response.data;
+};
+
+const getWebhookSubscriptions = async () => {
+  const accountId =
+    process.env.INSTAGRAM_ACCOUNT_ID;
+
+  const response = await instagramApi.get(
+    `/${accountId}/subscribed_apps`
+  );
+
+  return response.data;
+};
+
 module.exports = {
   getInstagramAccounts,
   subscribeToWebhooks,
   sendPrivateReply,
   getInstagramMedia,
   sendPublicReply,
+  getInstagramProfile,
+  getWebhookSubscriptions,
 };
