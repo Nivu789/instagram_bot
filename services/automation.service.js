@@ -1,61 +1,140 @@
-const { sendPrivateReply } = require("./instagram.service");
+const Automation = require("../models/automation.model");
+const Delivery = require("../models/delivery.model");
 
-const processedComments = new Set();
+const { sendPrivateReply } = require("./instagram.service");
 
 const processWebhook = async (body) => {
   if (body.object !== "instagram") return;
 
   for (const entry of body.entry || []) {
-    if (entry.id !== process.env.INSTAGRAM_ACCOUNT_ID) continue;
+    const instagramAccountId = entry.id;
+
+    if (
+      instagramAccountId !== process.env.INSTAGRAM_ACCOUNT_ID
+    ) {
+      continue;
+    }
 
     for (const change of entry.changes || []) {
       if (change.field !== "comments") continue;
 
-      const comment = change.value;
-
-      const commentId = comment.id;
-      const mediaId = comment.media?.id;
-      const text = comment.text?.trim().toLowerCase();
-
-      const keyword = process.env.TRIGGER_KEYWORD
-        .trim()
-        .toLowerCase();
-
-      if (!commentId) continue;
-
-      if (mediaId !== process.env.TARGET_MEDIA_ID) continue;
-
-      if (text !== keyword) continue;
-
-      if (processedComments.has(commentId)) continue;
-
-      processedComments.add(commentId);
-
-      const message = `Hey! Thanks for commenting ❤️
-
-Here's the product link you requested:
-
-${process.env.PRODUCT_LINK}
-
-Happy shopping!`;
-
       try {
-        const response = await sendPrivateReply(
-          commentId,
-          message
+        await processComment(
+          instagramAccountId,
+          change.value
         );
-
-        console.log("DM sent successfully:", response);
       } catch (error) {
-        processedComments.delete(commentId);
-
         console.error(
-          "Failed to send DM:",
-          error.response?.data?.error?.message || error.message
+          "Comment processing failed:",
+          error.message
         );
       }
     }
   }
+};
+
+const processComment = async (
+  instagramAccountId,
+  comment
+) => {
+  const commentId = comment.id;
+  const mediaId = comment.media?.id;
+  const recipientId = comment.from?.id;
+  const username = comment.from?.username;
+  const text = comment.text?.trim().toLowerCase();
+
+  if (!commentId || !mediaId || !recipientId || !text) {
+    return;
+  }
+
+  // Ignore comments from our own Instagram account
+  if (recipientId === instagramAccountId) return;
+
+  // 1. Find the active automation
+  const automation = await Automation.findOne({
+    instagramAccountId,
+    mediaId,
+    isActive: true,
+    keywords: text,
+  });
+
+  if (!automation) return;
+
+  // 2. Atomically claim the comment
+  let delivery;
+
+  try {
+    delivery = await Delivery.create({
+      automationId: automation._id,
+      instagramAccountId,
+      commentId,
+      mediaId,
+      recipientId,
+      status: "pending",
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      console.log("Duplicate comment ignored:", commentId);
+      return;
+    }
+
+    throw error;
+  }
+
+  // 3. Generate the custom message
+  const message = generateMessage(automation, {
+    username,
+  });
+
+  // 4. Send the private reply
+  let response;
+
+  try {
+    response = await sendPrivateReply(
+      commentId,
+      message
+    );
+  } catch (error) {
+    const errorMessage =
+      error.response?.data?.error?.message ||
+      error.message;
+
+    await Delivery.findByIdAndUpdate(delivery._id, {
+      status: "failed",
+      error: errorMessage,
+    });
+
+    console.error("DM failed:", errorMessage);
+
+    return;
+  }
+
+  // 5. Record the successful API response
+  await Delivery.findByIdAndUpdate(delivery._id, {
+    status: "sent",
+    messageId: response.message_id,
+    sentAt: new Date(),
+    error: null,
+  });
+
+  console.log("DM sent successfully:", {
+    automationId: automation._id,
+    commentId,
+    recipientId,
+    messageId: response.message_id,
+  });
+};
+
+const generateMessage = (automation, user) => {
+  const variables = {
+    productLink: automation.productLink || "",
+    username: user.username || "there",
+  };
+
+  return automation.message.replace(
+    /\{\{(productLink|username)\}\}/g,
+    (_, key) => variables[key]
+  );
 };
 
 module.exports = {

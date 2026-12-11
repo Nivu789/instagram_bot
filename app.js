@@ -1,7 +1,20 @@
 require("dotenv").config();
 
 const express = require("express");
+
+const connectDB = require("./config/database");
+
 const webhookRoutes = require("./routes/webhook.routes");
+const automationRoutes = require("./routes/automation.routes");
+
+const Automation = require("./models/automation.model");
+const Delivery = require("./models/delivery.model");
+
+const errorHandler = require("./middlewares/error.middleware");
+
+const authenticateAdmin = require(
+  "./middlewares/auth.middleware"
+);
 
 const app = express();
 
@@ -19,8 +32,35 @@ app.get("/", (req, res) => {
   res.send("Instagram Automation Server is running");
 });
 
+// Routes
 app.use("/webhook", webhookRoutes);
+app.use(
+  "/api/automations",
+  authenticateAdmin,
+  automationRoutes
+);
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+// Global error handler
+app.use(errorHandler);
+
+const startServer = async () => {
+  await connectDB();
+
+  await Promise.all([
+    Automation.createIndexes(),
+    Delivery.createIndexes(),
+  ]);
+
+  console.log("Database indexes initialized");
+
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+};
+
+startServer().catch((error) => {
+  console.error("Server startup failed:", error.message);
+  process.exit(1);
 });
+
+startServer();
