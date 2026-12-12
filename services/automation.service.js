@@ -6,20 +6,60 @@ const {
   sendPublicReply,
 } = require("./instagram.service");
 
+const {
+  getSafeMetaError,
+} = require("../utils/meta-error");
+
+const {
+  renderTemplate,
+  validateRenderedMessage,
+  MAX_DM_LENGTH,
+  MAX_PUBLIC_REPLY_LENGTH,
+} = require("../utils/message-template");
+
+// Validate Instagram resource IDs
+const isValidInstagramId = (value) =>
+  typeof value === "string" &&
+  /^\d{1,50}$/.test(value);
+
+// Process incoming webhook
 const processWebhook = async (body) => {
-  if (body.object !== "instagram") return;
+  if (
+    !body ||
+    body.object !== "instagram" ||
+    !Array.isArray(body.entry)
+  ) {
+    return;
+  }
 
-  for (const entry of body.entry || []) {
-    const instagramAccountId = entry.id;
-
+  for (const entry of body.entry) {
     if (
-      instagramAccountId !== process.env.INSTAGRAM_ACCOUNT_ID
+      !entry ||
+      typeof entry !== "object"
     ) {
       continue;
     }
 
-    for (const change of entry.changes || []) {
-      if (change.field !== "comments") continue;
+    const instagramAccountId = entry.id;
+
+    if (
+      !isValidInstagramId(instagramAccountId) ||
+      instagramAccountId !==
+        process.env.INSTAGRAM_ACCOUNT_ID ||
+      !Array.isArray(entry.changes)
+    ) {
+      continue;
+    }
+
+    for (const change of entry.changes) {
+      if (
+        !change ||
+        change.field !== "comments" ||
+        !change.value ||
+        typeof change.value !== "object"
+      ) {
+        continue;
+      }
 
       try {
         await processComment(
@@ -28,14 +68,20 @@ const processWebhook = async (body) => {
         );
       } catch (error) {
         console.error(
-          "Comment processing failed:",
-          error.message
+          "Comment processing failed",
+          {
+            name: error.name,
+            code: typeof error.code === "number"
+              ? error.code
+              : undefined,
+          }
         );
       }
     }
   }
 };
 
+// Process individual Instagram comment
 const processComment = async (
   instagramAccountId,
   comment
@@ -43,23 +89,39 @@ const processComment = async (
   const commentId = comment.id;
   const mediaId = comment.media?.id;
   const recipientId = comment.from?.id;
-  const username = comment.from?.username;
-  const text = comment.text?.trim().toLowerCase();
 
-  if (!commentId || !mediaId || !recipientId || !text) {
+  const username =
+    typeof comment.from?.username === "string"
+      ? comment.from.username
+      : "there";
+
+  const text =
+    typeof comment.text === "string"
+      ? comment.text.trim().toLowerCase()
+      : "";
+
+  // Validate required fields
+  if (
+    !isValidInstagramId(commentId) ||
+    !isValidInstagramId(mediaId) ||
+    !isValidInstagramId(recipientId) ||
+    !text
+  ) {
     return;
   }
 
-  // Ignore comments from our own Instagram account
-  if (recipientId === instagramAccountId) return;
+  // Ignore comments from our own account
+  if (recipientId === instagramAccountId) {
+    return;
+  }
 
-  // 1. Find the active automation
+  // 1. Find matching active automation
   const automation = await Automation.findOne({
     instagramAccountId,
     mediaId,
     isActive: true,
     keywords: text,
-  });
+  }).lean();
 
   if (!automation) return;
 
@@ -77,19 +139,48 @@ const processComment = async (
     });
   } catch (error) {
     if (error.code === 11000) {
-      console.log("Duplicate comment ignored:", commentId);
+      console.log("Duplicate comment ignored");
       return;
     }
 
     throw error;
   }
 
-  // 3. Generate the custom message
-  const message = generateMessage(automation, {
-    username,
-  });
+  // 3. Generate the final DM
+  const message = renderTemplate(
+    automation.message,
+    {
+      username,
+      productLink: automation.productLink || "",
+    }
+  );
 
-  // 4. Send the private reply
+  const validation = validateRenderedMessage(
+    message,
+    MAX_DM_LENGTH
+  );
+
+  // Validate required product link
+  const missingProductLink =
+    /\{\{\s*productLink\s*\}\}/.test(
+      automation.message
+    ) && !automation.productLink?.trim();
+
+  if (!validation.valid || missingProductLink) {
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        status: "failed",
+        error: missingProductLink
+          ? "Product link is missing"
+          : validation.error,
+      }
+    );
+
+    return;
+  }
+
+  // 4. Send private reply
   let response;
 
   try {
@@ -98,105 +189,176 @@ const processComment = async (
       message
     );
   } catch (error) {
-    const errorMessage =
-      error.response?.data?.error?.message ||
-      error.message;
+    const safeError = getSafeMetaError(error);
 
-    await Delivery.findByIdAndUpdate(delivery._id, {
-      status: "failed",
-      error: errorMessage,
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        status: "failed",
+        error: safeError,
+      }
+    );
+
+    console.error("Private reply failed", {
+      deliveryId: String(delivery._id),
+      error: safeError,
     });
-
-    console.error("DM failed:", errorMessage);
 
     return;
   }
 
-  // 5. Record the successful API response
-  await Delivery.findByIdAndUpdate(delivery._id, {
-    status: "sent",
-    messageId: response.message_id,
-    sentAt: new Date(),
-    error: null,
-  });
+  // 5. Validate Meta's response
+  if (
+    typeof response?.message_id !== "string" ||
+    !response.message_id.trim()
+  ) {
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        status: "failed",
+        error:
+          "Instagram returned an unexpected response. Delivery outcome is unconfirmed.",
+      }
+    );
 
-  await processPublicReply(
-  automation,
-  delivery,
-  commentId,
-  username
-);
+    return;
+  }
 
-  console.log("DM sent successfully:", {
-    automationId: automation._id,
-    commentId,
-    recipientId,
-    messageId: response.message_id,
-  });
-};
-
-const generateMessage = (automation, user) => {
-  const variables = {
-    productLink: automation.productLink || "",
-    username: user.username || "there",
-  };
-
-  return automation.message.replace(
-    /\{\{(productLink|username)\}\}/g,
-    (_, key) => variables[key]
+  // 6. Record successful DM
+  await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      status: "sent",
+      messageId: response.message_id,
+      sentAt: new Date(),
+      error: null,
+    }
   );
+
+  console.log("Private reply sent", {
+    deliveryId: String(delivery._id),
+  });
+
+  // 7. Process optional public reply independently
+  try {
+    await processPublicReply(
+      automation,
+      delivery,
+      commentId,
+      username
+    );
+  } catch (error) {
+    console.error(
+      "Public reply processing failed",
+      {
+        deliveryId: String(delivery._id),
+        name: error.name,
+      }
+    );
+  }
 };
 
-
+// Process public comment reply
 const processPublicReply = async (
   automation,
   delivery,
   commentId,
   username
 ) => {
-  if (
-    !automation.publicReply?.enabled ||
-    !automation.publicReply?.message?.trim()
-  ) {
+  if (!automation.publicReply?.enabled) {
     return;
   }
 
-  const message = automation.publicReply.message.replace(
-    /\{\{username\}\}/g,
-    () => username || "there"
+  const message = renderTemplate(
+    automation.publicReply.message,
+    {
+      username,
+    }
   );
 
-  await Delivery.findByIdAndUpdate(delivery._id, {
-    "publicReply.status": "pending",
-  });
+  const validation = validateRenderedMessage(
+    message,
+    MAX_PUBLIC_REPLY_LENGTH
+  );
+
+  if (!validation.valid) {
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        "publicReply.status": "failed",
+        "publicReply.error": validation.error,
+      }
+    );
+
+    return;
+  }
+
+  // Mark public reply as pending
+  await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      "publicReply.status": "pending",
+      "publicReply.error": null,
+    }
+  );
 
   let response;
 
   try {
-    response = await sendPublicReply(commentId, message);
+    response = await sendPublicReply(
+      commentId,
+      message
+    );
   } catch (error) {
-    const errorMessage =
-      error.response?.data?.error?.message ||
-      error.message;
+    const safeError = getSafeMetaError(error);
 
-    await Delivery.findByIdAndUpdate(delivery._id, {
-      "publicReply.status": "failed",
-      "publicReply.error": errorMessage,
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        "publicReply.status": "failed",
+        "publicReply.error": safeError,
+      }
+    );
+
+    console.error("Public reply failed", {
+      deliveryId: String(delivery._id),
+      error: safeError,
     });
-
-    console.error("Public reply failed:", errorMessage);
 
     return;
   }
 
-  await Delivery.findByIdAndUpdate(delivery._id, {
-    "publicReply.status": "sent",
-    "publicReply.replyId": response.id,
-    "publicReply.sentAt": new Date(),
-    "publicReply.error": null,
-  });
+  // Validate public reply response
+  if (
+    typeof response?.id !== "string" ||
+    !response.id.trim()
+  ) {
+    await Delivery.findByIdAndUpdate(
+      delivery._id,
+      {
+        "publicReply.status": "failed",
+        "publicReply.error":
+          "Instagram returned an unexpected response. Reply outcome is unconfirmed.",
+      }
+    );
 
-  console.log("Public reply sent:", response.id);
+    return;
+  }
+
+  // Record successful public reply
+  await Delivery.findByIdAndUpdate(
+    delivery._id,
+    {
+      "publicReply.status": "sent",
+      "publicReply.replyId": response.id,
+      "publicReply.sentAt": new Date(),
+      "publicReply.error": null,
+    }
+  );
+
+  console.log("Public reply sent", {
+    deliveryId: String(delivery._id),
+  });
 };
 
 module.exports = {

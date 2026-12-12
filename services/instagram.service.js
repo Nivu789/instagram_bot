@@ -4,6 +4,11 @@ const BASE_URL = `${process.env.GRAPH_API_URL}/${process.env.GRAPH_API_VERSION}`
 
 const instagramApi = axios.create({
   baseURL: BASE_URL,
+
+  timeout: 15000,
+
+  maxRedirects: 0,
+
   headers: {
     Authorization: `Bearer ${process.env.INSTAGRAM_ACCESS_TOKEN}`,
   },
@@ -129,6 +134,68 @@ const getWebhookSubscriptions = async () => {
   return response.data;
 };
 
+
+const verifyMediaOwnership = async (mediaId) => {
+  if (
+    typeof mediaId !== "string" ||
+    !/^\d+$/.test(mediaId)
+  ) {
+    return false;
+  }
+
+  const accountId =
+    process.env.INSTAGRAM_ACCOUNT_ID;
+
+  let after;
+
+  const visitedCursors = new Set();
+
+  do {
+    const response = await instagramApi.get(
+      `/${accountId}/media`,
+      {
+        params: {
+          fields: "id",
+          limit: 100,
+          ...(after && { after }),
+        },
+      }
+    );
+
+    const { data, paging } = response.data;
+
+    if (!Array.isArray(data)) {
+      throw new Error(
+        "Invalid Instagram media response"
+      );
+    }
+
+    const mediaExists = data.some(
+      (media) => String(media.id) === mediaId
+    );
+
+    if (mediaExists) {
+      return true;
+    }
+
+    if (!paging?.next) {
+      return false;
+    }
+
+    after = paging?.cursors?.after;
+
+    if (!after || visitedCursors.has(after)) {
+      throw new Error(
+        "Invalid Instagram media pagination"
+      );
+    }
+
+    visitedCursors.add(after);
+  } while (after);
+
+  return false;
+};
+
 module.exports = {
   getInstagramAccounts,
   subscribeToWebhooks,
@@ -137,4 +204,5 @@ module.exports = {
   sendPublicReply,
   getInstagramProfile,
   getWebhookSubscriptions,
+  verifyMediaOwnership,
 };

@@ -4,7 +4,9 @@ const authenticateAdmin = (req, res, next) => {
   const apiKey = req.headers["x-api-key"];
   const expectedKey = process.env.ADMIN_API_KEY;
 
-  if (!expectedKey) {
+  res.setHeader("Cache-Control", "no-store");
+
+  if (!expectedKey || expectedKey.length < 32) {
     return res.status(503).json({
       success: false,
       message: "Authentication is not configured",
@@ -27,7 +29,7 @@ const authenticateAdmin = (req, res, next) => {
   ) {
     return res.status(401).json({
       success: false,
-      message: "Invalid API key",
+      message: "Unauthorized",
     });
   }
 

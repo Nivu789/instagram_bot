@@ -6,16 +6,22 @@ const automationSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      minlength: 3,
+      maxlength: 100,
     },
 
     instagramAccountId: {
       type: String,
       required: true,
+      immutable: true,
+      match: /^\d+$/,
     },
 
     mediaId: {
       type: String,
       required: true,
+      match: /^\d+$/,
+      maxlength: 50,
     },
 
     keywords: {
@@ -24,14 +30,26 @@ const automationSchema = new mongoose.Schema(
           type: String,
           lowercase: true,
           trim: true,
+          minlength: 1,
+          maxlength: 100,
         },
       ],
+
       required: true,
+
       validate: {
         validator: (keywords) =>
-          keywords.length > 0 &&
-          keywords.every((keyword) => keyword.length > 0),
-        message: "At least one valid keyword is required",
+          Array.isArray(keywords) &&
+          keywords.length >= 1 &&
+          keywords.length <= 20 &&
+          keywords.every(
+            (keyword) =>
+              typeof keyword === "string" &&
+              keyword.trim().length > 0
+          ) &&
+          new Set(keywords).size === keywords.length,
+
+        message: "Invalid automation keywords",
       },
     },
 
@@ -39,12 +57,15 @@ const automationSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      minlength: 1,
+      maxlength: 1000,
     },
 
     productLink: {
       type: String,
       trim: true,
       default: "",
+      maxlength: 2048,
     },
 
     publicReply: {
@@ -52,19 +73,23 @@ const automationSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
+
       message: {
         type: String,
+        trim: true,
         default: "",
+        maxlength: 1000,
       },
     },
 
     isActive: {
       type: Boolean,
-      default: true,
+      default: false,
     },
   },
   {
     timestamps: true,
+    optimisticConcurrency: true,
   }
 );
 

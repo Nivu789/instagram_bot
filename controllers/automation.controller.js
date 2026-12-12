@@ -1,33 +1,52 @@
+const mongoose = require("mongoose");
+
 const Automation = require("../models/automation.model");
 
-const allowedFields = [
-  "name",
-  "mediaId",
-  "keywords",
-  "message",
-  "productLink",
-  "publicReply",
-  "isActive",
-];
+const {
+  createAutomationSchema,
+  updateAutomationSchema,
+  toggleAutomationSchema,
+} = require("../schemas/automation.schema");
 
-const getAllowedFields = (body) => {
-  return Object.fromEntries(
-    allowedFields
-      .filter((field) => Object.hasOwn(body, field))
-      .map((field) => [field, body[field]])
-  );
-};
+const {
+  verifyMediaOwnership,
+} = require("../services/instagram.service");
 
 const accountFilter = () => ({
-  instagramAccountId: process.env.INSTAGRAM_ACCOUNT_ID,
+  instagramAccountId:
+    process.env.INSTAGRAM_ACCOUNT_ID,
 });
+
+const validateId = (id) =>
+  mongoose.isObjectIdOrHexString(id);
+
+const invalidIdResponse = (res) =>
+  res.status(400).json({
+    success: false,
+    message: "Invalid automation ID",
+  });
+
+const notFoundResponse = (res) =>
+  res.status(404).json({
+    success: false,
+    message: "Automation not found",
+  });
+
+const invalidMediaResponse = (res) =>
+  res.status(400).json({
+    success: false,
+    message:
+      "Media does not belong to the configured Instagram account",
+  });
 
 // Get all automations
 const getAutomations = async (req, res, next) => {
   try {
     const automations = await Automation.find(
       accountFilter()
-    ).sort({ createdAt: -1 });
+    )
+      .sort({ createdAt: -1 })
+      .lean();
 
     return res.status(200).json({
       success: true,
@@ -41,16 +60,17 @@ const getAutomations = async (req, res, next) => {
 // Get a single automation
 const getAutomation = async (req, res, next) => {
   try {
+    if (!validateId(req.params.id)) {
+      return invalidIdResponse(res);
+    }
+
     const automation = await Automation.findOne({
       _id: req.params.id,
       ...accountFilter(),
-    });
+    }).lean();
 
     if (!automation) {
-      return res.status(404).json({
-        success: false,
-        message: "Automation not found",
-      });
+      return notFoundResponse(res);
     }
 
     return res.status(200).json({
@@ -65,8 +85,19 @@ const getAutomation = async (req, res, next) => {
 // Create automation
 const createAutomation = async (req, res, next) => {
   try {
+    const payload =
+      createAutomationSchema.parse(req.body);
+
+    const mediaOwned = await verifyMediaOwnership(
+      payload.mediaId
+    );
+
+    if (!mediaOwned) {
+      return invalidMediaResponse(res);
+    }
+
     const automation = await Automation.create({
-      ...getAllowedFields(req.body),
+      ...payload,
       ...accountFilter(),
     });
 
@@ -83,26 +114,67 @@ const createAutomation = async (req, res, next) => {
 // Update automation
 const updateAutomation = async (req, res, next) => {
   try {
-    const automation = await Automation.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        ...accountFilter(),
-      },
-      {
-        $set: getAllowedFields(req.body),
-      },
-      {
-        new: true,
-        runValidators: true,
-      }
-    );
+    if (!validateId(req.params.id)) {
+      return invalidIdResponse(res);
+    }
+
+    const updates =
+      updateAutomationSchema.parse(req.body);
+
+    const automation = await Automation.findOne({
+      _id: req.params.id,
+      ...accountFilter(),
+    });
 
     if (!automation) {
-      return res.status(404).json({
-        success: false,
-        message: "Automation not found",
-      });
+      return notFoundResponse(res);
     }
+
+    // Merge existing fields with submitted updates
+    const mergedPayload = {
+      name: automation.name,
+      mediaId: automation.mediaId,
+      keywords: [...automation.keywords],
+      message: automation.message,
+      productLink: automation.productLink ?? "",
+
+      publicReply: {
+        enabled:
+          automation.publicReply?.enabled ?? false,
+
+        message:
+          automation.publicReply?.message ?? "",
+      },
+
+      isActive: automation.isActive,
+
+      ...updates,
+    };
+
+    // Validate the complete automation
+    const validatedPayload =
+      createAutomationSchema.parse(mergedPayload);
+
+    const mediaChanged =
+      validatedPayload.mediaId !== automation.mediaId;
+
+    const beingActivated =
+      validatedPayload.isActive &&
+      !automation.isActive;
+
+    if (mediaChanged || beingActivated) {
+      const mediaOwned = await verifyMediaOwnership(
+        validatedPayload.mediaId
+      );
+
+      if (!mediaOwned) {
+        return invalidMediaResponse(res);
+      }
+    }
+
+    automation.set(validatedPayload);
+
+    await automation.save();
 
     return res.status(200).json({
       success: true,
@@ -117,41 +189,62 @@ const updateAutomation = async (req, res, next) => {
 // Enable or disable automation
 const toggleAutomation = async (req, res, next) => {
   try {
-    const { isActive } = req.body;
-
-    if (typeof isActive !== "boolean") {
-      return res.status(400).json({
-        success: false,
-        message: "isActive must be a boolean",
-      });
+    if (!validateId(req.params.id)) {
+      return invalidIdResponse(res);
     }
 
-    const automation = await Automation.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        ...accountFilter(),
-      },
-      {
-        $set: { isActive },
-      },
-      {
-        new: true,
-        runValidators: true,
-      }
-    );
+    const { isActive } =
+      toggleAutomationSchema.parse(req.body);
+
+    const automation = await Automation.findOne({
+      _id: req.params.id,
+      ...accountFilter(),
+    });
 
     if (!automation) {
-      return res.status(404).json({
-        success: false,
-        message: "Automation not found",
-      });
+      return notFoundResponse(res);
     }
+
+    // Validate before enabling
+    if (isActive) {
+      createAutomationSchema.parse({
+        name: automation.name,
+        mediaId: automation.mediaId,
+        keywords: [...automation.keywords],
+        message: automation.message,
+        productLink: automation.productLink ?? "",
+
+        publicReply: {
+          enabled:
+            automation.publicReply?.enabled ?? false,
+
+          message:
+            automation.publicReply?.message ?? "",
+        },
+
+        isActive: true,
+      });
+
+      const mediaOwned = await verifyMediaOwnership(
+        automation.mediaId
+      );
+
+      if (!mediaOwned) {
+        return invalidMediaResponse(res);
+      }
+    }
+
+    automation.isActive = isActive;
+
+    await automation.save();
 
     return res.status(200).json({
       success: true,
+
       message: isActive
         ? "Automation enabled"
         : "Automation disabled",
+
       data: automation,
     });
   } catch (error) {
@@ -162,16 +255,17 @@ const toggleAutomation = async (req, res, next) => {
 // Delete automation
 const deleteAutomation = async (req, res, next) => {
   try {
+    if (!validateId(req.params.id)) {
+      return invalidIdResponse(res);
+    }
+
     const automation = await Automation.findOneAndDelete({
       _id: req.params.id,
       ...accountFilter(),
     });
 
     if (!automation) {
-      return res.status(404).json({
-        success: false,
-        message: "Automation not found",
-      });
+      return notFoundResponse(res);
     }
 
     return res.status(200).json({
