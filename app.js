@@ -77,6 +77,15 @@ app.use((req, res) => {
   });
 });
 
+app.get("/health", (req, res) => {
+  return res.status(200).json({
+    success: true,
+    status: "healthy",
+    uptime: process.uptime(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // Global error handler
 app.use(errorHandler);
 
