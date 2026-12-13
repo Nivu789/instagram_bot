@@ -98,6 +98,13 @@ const createAutomation = async (req, res, next) => {
 
     const automation = await Automation.create({
       ...payload,
+
+      // Clear keywords in any-comment mode
+      keywords:
+        payload.triggerMode === "any"
+          ? []
+          : payload.keywords,
+
       ...accountFilter(),
     });
 
@@ -134,7 +141,13 @@ const updateAutomation = async (req, res, next) => {
     const mergedPayload = {
       name: automation.name,
       mediaId: automation.mediaId,
-      keywords: [...automation.keywords],
+
+      // Backward compatibility
+      triggerMode:
+        automation.triggerMode ?? "keyword",
+
+      keywords: [...(automation.keywords ?? [])],
+
       message: automation.message,
       productLink: automation.productLink ?? "",
 
@@ -150,6 +163,11 @@ const updateAutomation = async (req, res, next) => {
 
       ...updates,
     };
+
+    // Clear keywords in any-comment mode
+    if (mergedPayload.triggerMode === "any") {
+      mergedPayload.keywords = [];
+    }
 
     // Validate the complete automation
     const validatedPayload =
@@ -210,7 +228,13 @@ const toggleAutomation = async (req, res, next) => {
       createAutomationSchema.parse({
         name: automation.name,
         mediaId: automation.mediaId,
-        keywords: [...automation.keywords],
+
+        // Support both trigger modes
+        triggerMode:
+          automation.triggerMode ?? "keyword",
+
+        keywords: [...(automation.keywords ?? [])],
+
         message: automation.message,
         productLink: automation.productLink ?? "",
 

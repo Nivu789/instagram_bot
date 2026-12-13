@@ -1,11 +1,24 @@
 const { z } = require("zod");
 
+const {
+  normalizeText,
+} = require("../utils/keyword-matcher");
+
 const keywordSchema = z
   .string()
   .trim()
   .min(1, "Keyword cannot be empty")
   .max(100, "Keyword is too long")
-  .transform((keyword) => keyword.toLowerCase());
+  .transform((keyword) => keyword.toLowerCase())
+  .refine(
+    (keyword) => normalizeText(keyword).length > 0,
+    {
+      message: "Keyword must contain letters or numbers",
+    }
+  );
+
+// NEW: Trigger mode schema
+const triggerModeSchema = z.enum(["keyword", "any"]);
 
 const productLinkSchema = z
   .string()
@@ -56,10 +69,13 @@ const automationFieldsSchema = z
       .regex(/^\d+$/, "Invalid Instagram media ID")
       .max(50),
 
+    // NEW: Comment trigger mode
+    triggerMode: triggerModeSchema,
+
+    // UPDATED: Allow empty keywords in any-comment mode
     keywords: z
       .array(keywordSchema)
-      .min(1)
-      .max(20)
+      .max(20, "Maximum 20 keywords")
       .transform((keywords) => [
         ...new Set(keywords),
       ]),
@@ -79,6 +95,19 @@ const automationFieldsSchema = z
   .strict();
 
 const validateAutomationRules = (data, ctx) => {
+  // Keywords are required only in keyword mode
+  if (
+    data.triggerMode === "keyword" &&
+    data.keywords.length === 0
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["keywords"],
+      message: "Add at least one keyword",
+    });
+  }
+
+  // Validate public reply
   if (
     data.publicReply.enabled &&
     !data.publicReply.message
@@ -90,21 +119,30 @@ const validateAutomationRules = (data, ctx) => {
     });
   }
 
+  // Validate product link placeholder
   if (
-    data.message.includes("{{productLink}}") &&
+    /\{\{\s*productLink\s*\}\}/.test(data.message) &&
     !data.productLink
   ) {
     ctx.addIssue({
       code: "custom",
       path: ["productLink"],
-      message: "Product link is required when using {{productLink}}",
+      message:
+        "Product link is required when using {{productLink}}",
     });
   }
 };
 
+// Create automation
 const createAutomationSchema =
   automationFieldsSchema
     .extend({
+      triggerMode:
+        triggerModeSchema.default("keyword"),
+
+      keywords:
+        automationFieldsSchema.shape.keywords.default([]),
+
       productLink: productLinkSchema.default(""),
 
       publicReply: publicReplySchema.default({
@@ -114,8 +152,18 @@ const createAutomationSchema =
 
       isActive: z.boolean().default(false),
     })
-    .superRefine(validateAutomationRules);
+    .superRefine(validateAutomationRules)
+    .transform((data) => ({
+      ...data,
 
+      // Remove unnecessary keywords in any-comment mode
+      keywords:
+        data.triggerMode === "any"
+          ? []
+          : data.keywords,
+    }));
+
+// Update automation
 const updateAutomationSchema =
   automationFieldsSchema
     .partial()
@@ -126,6 +174,7 @@ const updateAutomationSchema =
       }
     );
 
+// Toggle automation
 const toggleAutomationSchema = z
   .object({
     isActive: z.boolean(),

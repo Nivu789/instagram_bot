@@ -24,6 +24,15 @@ const automationSchema = new mongoose.Schema(
       maxlength: 50,
     },
 
+    // NEW: Comment trigger mode
+    triggerMode: {
+      type: String,
+      enum: ["keyword", "any"],
+      default: "keyword",
+      required: true,
+    },
+
+    // UPDATED: Conditional keyword validation
     keywords: {
       type: [
         {
@@ -35,19 +44,35 @@ const automationSchema = new mongoose.Schema(
         },
       ],
 
+      default: [],
       required: true,
 
       validate: {
-        validator: (keywords) =>
-          Array.isArray(keywords) &&
-          keywords.length >= 1 &&
-          keywords.length <= 20 &&
-          keywords.every(
-            (keyword) =>
-              typeof keyword === "string" &&
-              keyword.trim().length > 0
-          ) &&
-          new Set(keywords).size === keywords.length,
+        validator: function (keywords) {
+          if (!Array.isArray(keywords)) {
+            return false;
+          }
+
+          if (keywords.length > 20) {
+            return false;
+          }
+
+          if (
+            this.triggerMode !== "any" &&
+            keywords.length === 0
+          ) {
+            return false;
+          }
+
+          return (
+            keywords.every(
+              (keyword) =>
+                typeof keyword === "string" &&
+                keyword.trim().length > 0
+            ) &&
+            new Set(keywords).size === keywords.length
+          );
+        },
 
         message: "Invalid automation keywords",
       },

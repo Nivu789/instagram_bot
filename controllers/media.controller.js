@@ -46,14 +46,20 @@ const getMedia = async (req, res, next) => {
         $in: mediaIds,
       },
     })
-      .select("_id mediaId name keywords isActive")
+      .select("_id mediaId name triggerMode keywords isActive")
       .lean();
 
     // 3. Create a lookup map
     const automationMap = new Map(
       automations.map((automation) => [
         automation.mediaId,
-        automation,
+        {
+          ...automation,
+
+          // Backward compatibility
+          triggerMode:
+            automation.triggerMode ?? "keyword",
+        },
       ])
     );
 
