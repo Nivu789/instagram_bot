@@ -56,6 +56,20 @@ const deliverySchema = new mongoose.Schema(
                 default: "skipped",
             },
 
+            // NEW: Original selected reply template
+            template: {
+                type: String,
+                default: null,
+                maxlength: 1000,
+            },
+
+            // NEW: Final rendered public reply
+            message: {
+                type: String,
+                default: null,
+                maxlength: 1000,
+            },
+
             replyId: {
                 type: String,
                 default: null,
@@ -71,13 +85,13 @@ const deliverySchema = new mongoose.Schema(
                 default: null,
             },
         },
-
     },
     {
         timestamps: true,
     }
 );
 
+// Prevent duplicate processing of Instagram comments
 deliverySchema.index(
     {
         instagramAccountId: 1,
@@ -88,24 +102,26 @@ deliverySchema.index(
     }
 );
 
+// Automation-specific analytics
 deliverySchema.index({
     automationId: 1,
     status: 1,
     createdAt: -1,
 });
 
-
+// Account-specific delivery history
 deliverySchema.index({
-  instagramAccountId: 1,
-  createdAt: -1,
-  _id: -1,
+    instagramAccountId: 1,
+    createdAt: -1,
+    _id: -1,
 });
 
+// Account-specific delivery status filtering
 deliverySchema.index({
-  instagramAccountId: 1,
-  status: 1,
-  createdAt: -1,
-  _id: -1,
+    instagramAccountId: 1,
+    status: 1,
+    createdAt: -1,
+    _id: -1,
 });
 
 module.exports = mongoose.model(

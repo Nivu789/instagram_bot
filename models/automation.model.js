@@ -24,7 +24,6 @@ const automationSchema = new mongoose.Schema(
       maxlength: 50,
     },
 
-    // NEW: Comment trigger mode
     triggerMode: {
       type: String,
       enum: ["keyword", "any"],
@@ -32,7 +31,6 @@ const automationSchema = new mongoose.Schema(
       required: true,
     },
 
-    // UPDATED: Conditional keyword validation
     keywords: {
       type: [
         {
@@ -99,11 +97,49 @@ const automationSchema = new mongoose.Schema(
         default: false,
       },
 
+      // Legacy field for backward compatibility
       message: {
         type: String,
         trim: true,
         default: "",
         maxlength: 1000,
+      },
+
+      // NEW: Multiple public reply templates
+      messages: {
+        type: [
+          {
+            type: String,
+            trim: true,
+            minlength: 1,
+            maxlength: 1000,
+          },
+        ],
+
+        default: [],
+
+        validate: {
+          validator: function (messages) {
+            if (!Array.isArray(messages)) {
+              return false;
+            }
+
+            if (messages.length > 10) {
+              return false;
+            }
+
+            return (
+              messages.every(
+                (message) =>
+                  typeof message === "string" &&
+                  message.trim().length > 0
+              ) &&
+              new Set(messages).size === messages.length
+            );
+          },
+
+          message: "Invalid public reply messages",
+        },
       },
     },
 
@@ -117,6 +153,35 @@ const automationSchema = new mongoose.Schema(
     optimisticConcurrency: true,
   }
 );
+
+// Ensure enabled public replies have at least one template.
+// Support both legacy and new automations.
+automationSchema.pre("validate", function () {
+  const publicReply = this.publicReply;
+
+  if (!publicReply?.enabled) {
+    return;
+  }
+
+  const hasMessages =
+    Array.isArray(publicReply.messages) &&
+    publicReply.messages.some(
+      (message) =>
+        typeof message === "string" &&
+        message.trim().length > 0
+    );
+
+  const hasLegacyMessage =
+    typeof publicReply.message === "string" &&
+    publicReply.message.trim().length > 0;
+
+  if (!hasMessages && !hasLegacyMessage) {
+    this.invalidate(
+      "publicReply.messages",
+      "Add at least one public reply message"
+    );
+  }
+});
 
 automationSchema.index(
   {

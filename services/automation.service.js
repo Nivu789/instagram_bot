@@ -26,6 +26,55 @@ const isValidInstagramId = (value) =>
     typeof value === "string" &&
     /^\d{1,50}$/.test(value);
 
+// NEW: Retrieve valid public reply templates
+const getPublicReplyTemplates = (publicReply) => {
+    if (!publicReply) {
+        return [];
+    }
+
+    const messages = Array.isArray(publicReply.messages)
+        ? publicReply.messages
+            .filter(
+                (message) =>
+                    typeof message === "string" &&
+                    message.trim().length > 0
+            )
+            .map((message) => message.trim())
+        : [];
+
+    // Prioritize multiple reply templates
+    if (messages.length > 0) {
+        return [...new Set(messages)];
+    }
+
+    // Fall back to legacy single-message configuration
+    if (
+        typeof publicReply.message === "string" &&
+        publicReply.message.trim()
+    ) {
+        return [publicReply.message.trim()];
+    }
+
+    return [];
+};
+
+// NEW: Randomly select a public reply template
+const selectPublicReplyTemplate = (publicReply) => {
+    const templates = getPublicReplyTemplates(
+        publicReply
+    );
+
+    if (templates.length === 0) {
+        return null;
+    }
+
+    const randomIndex = Math.floor(
+        Math.random() * templates.length
+    );
+
+    return templates[randomIndex];
+};
+
 // Process incoming webhook
 const processWebhook = async (body) => {
     if (
@@ -49,7 +98,7 @@ const processWebhook = async (body) => {
         if (
             !isValidInstagramId(instagramAccountId) ||
             instagramAccountId !==
-            process.env.INSTAGRAM_ACCOUNT_ID ||
+                process.env.INSTAGRAM_ACCOUNT_ID ||
             !Array.isArray(entry.changes)
         ) {
             continue;
@@ -75,9 +124,10 @@ const processWebhook = async (body) => {
                     "Comment processing failed",
                     {
                         name: error.name,
-                        code: typeof error.code === "number"
-                            ? error.code
-                            : undefined,
+                        code:
+                            typeof error.code === "number"
+                                ? error.code
+                                : undefined,
                     }
                 );
             }
@@ -278,8 +328,29 @@ const processPublicReply = async (
         return;
     }
 
+    // NEW: Randomly select a public reply template
+    const selectedTemplate =
+        selectPublicReplyTemplate(
+            automation.publicReply
+        );
+
+    // Handle missing reply configuration
+    if (!selectedTemplate) {
+        await Delivery.findByIdAndUpdate(
+            delivery._id,
+            {
+                "publicReply.status": "failed",
+                "publicReply.error":
+                    "No public reply messages configured",
+            }
+        );
+
+        return;
+    }
+
+    // Render the selected template
     const message = renderTemplate(
-        automation.publicReply.message,
+        selectedTemplate,
         {
             username,
         }
@@ -303,11 +374,14 @@ const processPublicReply = async (
     }
 
     // Mark public reply as pending
+    // NEW: Store selected template and rendered message
     await Delivery.findByIdAndUpdate(
         delivery._id,
         {
             "publicReply.status": "pending",
             "publicReply.error": null,
+            "publicReply.template": selectedTemplate,
+            "publicReply.message": message,
         }
     );
 

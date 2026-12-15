@@ -39,6 +39,60 @@ const invalidMediaResponse = (res) =>
       "Media does not belong to the configured Instagram account",
   });
 
+// NEW: Normalize existing public reply configurations
+const normalizePublicReply = (publicReply) => {
+  const legacyMessage =
+    typeof publicReply?.message === "string"
+      ? publicReply.message.trim()
+      : "";
+
+  const existingMessages = Array.isArray(
+    publicReply?.messages
+  )
+    ? [...publicReply.messages]
+    : [];
+
+  // Prioritize multiple templates.
+  // Fall back to the legacy message for older records.
+  const messages =
+    existingMessages.length > 0
+      ? existingMessages
+      : legacyMessage
+        ? [legacyMessage]
+        : [];
+
+  return {
+    enabled: publicReply?.enabled ?? false,
+
+    // Maintain backward compatibility
+    message: messages[0] ?? "",
+
+    messages,
+  };
+};
+
+// NEW: Construct a complete automation payload
+const getAutomationPayload = (automation) => ({
+  name: automation.name,
+
+  mediaId: automation.mediaId,
+
+  triggerMode:
+    automation.triggerMode ?? "keyword",
+
+  keywords: [...(automation.keywords ?? [])],
+
+  message: automation.message,
+
+  productLink: automation.productLink ?? "",
+
+  publicReply: normalizePublicReply(
+    automation.publicReply
+  ),
+
+  isActive: automation.isActive,
+});
+
 // Get all automations
 const getAutomations = async (req, res, next) => {
   try {
@@ -48,9 +102,22 @@ const getAutomations = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    const normalizedAutomations = automations.map(
+      (automation) => ({
+        ...automation,
+
+        triggerMode:
+          automation.triggerMode ?? "keyword",
+
+        publicReply: normalizePublicReply(
+          automation.publicReply
+        ),
+      })
+    );
+
     return res.status(200).json({
       success: true,
-      data: automations,
+      data: normalizedAutomations,
     });
   } catch (error) {
     next(error);
@@ -75,7 +142,17 @@ const getAutomation = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      data: automation,
+
+      data: {
+        ...automation,
+
+        triggerMode:
+          automation.triggerMode ?? "keyword",
+
+        publicReply: normalizePublicReply(
+          automation.publicReply
+        ),
+      },
     });
   } catch (error) {
     next(error);
@@ -99,7 +176,6 @@ const createAutomation = async (req, res, next) => {
     const automation = await Automation.create({
       ...payload,
 
-      // Clear keywords in any-comment mode
       keywords:
         payload.triggerMode === "any"
           ? []
@@ -137,29 +213,10 @@ const updateAutomation = async (req, res, next) => {
       return notFoundResponse(res);
     }
 
-    // Merge existing fields with submitted updates
+    // Preserve existing configuration, including
+    // all public reply templates.
     const mergedPayload = {
-      name: automation.name,
-      mediaId: automation.mediaId,
-
-      // Backward compatibility
-      triggerMode:
-        automation.triggerMode ?? "keyword",
-
-      keywords: [...(automation.keywords ?? [])],
-
-      message: automation.message,
-      productLink: automation.productLink ?? "",
-
-      publicReply: {
-        enabled:
-          automation.publicReply?.enabled ?? false,
-
-        message:
-          automation.publicReply?.message ?? "",
-      },
-
-      isActive: automation.isActive,
+      ...getAutomationPayload(automation),
 
       ...updates,
     };
@@ -225,29 +282,12 @@ const toggleAutomation = async (req, res, next) => {
 
     // Validate before enabling
     if (isActive) {
-      createAutomationSchema.parse({
-        name: automation.name,
-        mediaId: automation.mediaId,
+      const validatedPayload =
+        createAutomationSchema.parse({
+          ...getAutomationPayload(automation),
 
-        // Support both trigger modes
-        triggerMode:
-          automation.triggerMode ?? "keyword",
-
-        keywords: [...(automation.keywords ?? [])],
-
-        message: automation.message,
-        productLink: automation.productLink ?? "",
-
-        publicReply: {
-          enabled:
-            automation.publicReply?.enabled ?? false,
-
-          message:
-            automation.publicReply?.message ?? "",
-        },
-
-        isActive: true,
-      });
+          isActive: true,
+        });
 
       const mediaOwned = await verifyMediaOwnership(
         automation.mediaId
@@ -256,9 +296,13 @@ const toggleAutomation = async (req, res, next) => {
       if (!mediaOwned) {
         return invalidMediaResponse(res);
       }
-    }
 
-    automation.isActive = isActive;
+      // Save the normalized configuration.
+      // This also upgrades legacy reply configurations.
+      automation.set(validatedPayload);
+    } else {
+      automation.isActive = false;
+    }
 
     await automation.save();
 

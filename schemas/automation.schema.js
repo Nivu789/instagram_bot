@@ -17,7 +17,6 @@ const keywordSchema = z
     }
   );
 
-// NEW: Trigger mode schema
 const triggerModeSchema = z.enum(["keyword", "any"]);
 
 const productLinkSchema = z
@@ -45,16 +44,59 @@ const productLinkSchema = z
     }
   );
 
+// NEW: Individual public reply template
+const publicReplyMessageSchema = z
+  .string()
+  .trim()
+  .min(1, "Public reply message cannot be empty")
+  .max(1000, "Public reply message is too long");
+
+// UPDATED: Support multiple public reply templates
 const publicReplySchema = z
   .object({
     enabled: z.boolean(),
 
+    // Legacy field for backward compatibility
     message: z
       .string()
       .trim()
-      .max(1000),
+      .max(1000)
+      .optional(),
+
+    // NEW: Multiple reply templates
+    messages: z
+      .array(publicReplyMessageSchema)
+      .max(10, "Maximum 10 public reply messages")
+      .refine(
+        (messages) =>
+          new Set(messages).size === messages.length,
+        {
+          message: "Duplicate public reply messages are not allowed",
+        }
+      )
+      .optional(),
   })
-  .strict();
+  .strict()
+  .transform((publicReply) => {
+    // Explicitly provided messages take priority.
+    // Fall back to the legacy message only when
+    // the messages field is absent.
+    const messages =
+      publicReply.messages ??
+      (publicReply.message
+        ? [publicReply.message]
+        : []);
+
+    return {
+      enabled: publicReply.enabled,
+
+      // Keep the first template in the legacy field
+      // for compatibility with older consumers.
+      message: messages[0] ?? "",
+
+      messages,
+    };
+  });
 
 const automationFieldsSchema = z
   .object({
@@ -69,10 +111,8 @@ const automationFieldsSchema = z
       .regex(/^\d+$/, "Invalid Instagram media ID")
       .max(50),
 
-    // NEW: Comment trigger mode
     triggerMode: triggerModeSchema,
 
-    // UPDATED: Allow empty keywords in any-comment mode
     keywords: z
       .array(keywordSchema)
       .max(20, "Maximum 20 keywords")
@@ -107,15 +147,15 @@ const validateAutomationRules = (data, ctx) => {
     });
   }
 
-  // Validate public reply
+  // UPDATED: Validate multiple public reply templates
   if (
     data.publicReply.enabled &&
-    !data.publicReply.message
+    data.publicReply.messages.length === 0
   ) {
     ctx.addIssue({
       code: "custom",
-      path: ["publicReply", "message"],
-      message: "Public reply message is required",
+      path: ["publicReply", "messages"],
+      message: "Add at least one public reply message",
     });
   }
 
@@ -148,6 +188,7 @@ const createAutomationSchema =
       publicReply: publicReplySchema.default({
         enabled: false,
         message: "",
+        messages: [],
       }),
 
       isActive: z.boolean().default(false),
