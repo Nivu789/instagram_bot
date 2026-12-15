@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 const deliverySchema = new mongoose.Schema(
@@ -28,6 +29,24 @@ const deliverySchema = new mongoose.Schema(
             required: true,
         },
 
+        // Original comment information
+        username: {
+            type: String,
+            default: null,
+        },
+
+        commentText: {
+            type: String,
+            default: null,
+        },
+
+        // Rendered private message
+        dmMessage: {
+            type: String,
+            default: null,
+            maxlength: 1000,
+        },
+
         messageId: {
             type: String,
             default: null,
@@ -44,6 +63,17 @@ const deliverySchema = new mongoose.Schema(
             default: null,
         },
 
+        // Private DM scheduling
+        scheduledAt: {
+            type: Date,
+            default: null,
+        },
+
+        processingStartedAt: {
+            type: Date,
+            default: null,
+        },
+
         sentAt: {
             type: Date,
             default: null,
@@ -52,18 +82,23 @@ const deliverySchema = new mongoose.Schema(
         publicReply: {
             status: {
                 type: String,
-                enum: ["skipped", "pending", "sent", "failed"],
+                enum: [
+                    "skipped",
+                    "pending",
+                    "sent",
+                    "failed",
+                ],
                 default: "skipped",
             },
 
-            // NEW: Original selected reply template
+            // Original selected reply template
             template: {
                 type: String,
                 default: null,
                 maxlength: 1000,
             },
 
-            // NEW: Final rendered public reply
+            // Final rendered public reply
             message: {
                 type: String,
                 default: null,
@@ -77,6 +112,17 @@ const deliverySchema = new mongoose.Schema(
 
             error: {
                 type: String,
+                default: null,
+            },
+
+            // Public reply scheduling
+            scheduledAt: {
+                type: Date,
+                default: null,
+            },
+
+            processingStartedAt: {
+                type: Date,
                 default: null,
             },
 
@@ -122,6 +168,23 @@ deliverySchema.index({
     status: 1,
     createdAt: -1,
     _id: -1,
+});
+
+// Scheduled private DM jobs
+deliverySchema.index({
+    instagramAccountId: 1,
+    status: 1,
+    processingStartedAt: 1,
+    scheduledAt: 1,
+});
+
+// Scheduled public reply jobs
+deliverySchema.index({
+    instagramAccountId: 1,
+    status: 1,
+    "publicReply.status": 1,
+    "publicReply.processingStartedAt": 1,
+    "publicReply.scheduledAt": 1,
 });
 
 module.exports = mongoose.model(

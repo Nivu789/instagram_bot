@@ -1,3 +1,4 @@
+
 const Automation = require("../models/automation.model");
 const Delivery = require("../models/delivery.model");
 
@@ -21,12 +22,17 @@ const {
     shouldTriggerAutomation,
 } = require("../utils/keyword-matcher");
 
+const {
+    getDMScheduledAt,
+    getPublicReplyScheduledAt,
+} = require("../utils/delivery-scheduler");
+
 // Validate Instagram resource IDs
 const isValidInstagramId = (value) =>
     typeof value === "string" &&
     /^\d{1,50}$/.test(value);
 
-// NEW: Retrieve valid public reply templates
+// Retrieve valid public reply templates
 const getPublicReplyTemplates = (publicReply) => {
     if (!publicReply) {
         return [];
@@ -42,12 +48,11 @@ const getPublicReplyTemplates = (publicReply) => {
             .map((message) => message.trim())
         : [];
 
-    // Prioritize multiple reply templates
     if (messages.length > 0) {
         return [...new Set(messages)];
     }
 
-    // Fall back to legacy single-message configuration
+    // Backward compatibility
     if (
         typeof publicReply.message === "string" &&
         publicReply.message.trim()
@@ -58,11 +63,9 @@ const getPublicReplyTemplates = (publicReply) => {
     return [];
 };
 
-// NEW: Randomly select a public reply template
+// Randomly select a configured public reply template
 const selectPublicReplyTemplate = (publicReply) => {
-    const templates = getPublicReplyTemplates(
-        publicReply
-    );
+    const templates = getPublicReplyTemplates(publicReply);
 
     if (templates.length === 0) {
         return null;
@@ -154,7 +157,7 @@ const processComment = async (
             ? comment.text
             : "";
 
-    // Validate required fields
+    // 1. Validate required fields
     if (
         !isValidInstagramId(commentId) ||
         !isValidInstagramId(mediaId) ||
@@ -168,7 +171,7 @@ const processComment = async (
         return;
     }
 
-    // 1. Find active automation for this media
+    // 2. Find active automation
     const automation = await Automation.findOne({
         instagramAccountId,
         mediaId,
@@ -179,33 +182,12 @@ const processComment = async (
         return;
     }
 
-    // Check whether this comment should trigger the automation
+    // 3. Check trigger conditions
     if (!shouldTriggerAutomation(automation, text)) {
         return;
     }
 
-    // 2. Atomically claim the comment
-    let delivery;
-
-    try {
-        delivery = await Delivery.create({
-            automationId: automation._id,
-            instagramAccountId,
-            commentId,
-            mediaId,
-            recipientId,
-            status: "pending",
-        });
-    } catch (error) {
-        if (error.code === 11000) {
-            console.log("Duplicate comment ignored");
-            return;
-        }
-
-        throw error;
-    }
-
-    // 3. Generate the final DM
+    // 4. Generate the final DM
     const message = renderTemplate(
         automation.message,
         {
@@ -219,140 +201,104 @@ const processComment = async (
         MAX_DM_LENGTH
     );
 
-    // Validate required product link
     const missingProductLink =
         /\{\{\s*productLink\s*\}\}/.test(
             automation.message
         ) && !automation.productLink?.trim();
 
-    if (!validation.valid || missingProductLink) {
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
-            {
-                status: "failed",
-                error: missingProductLink
-                    ? "Product link is missing"
-                    : validation.error,
-            }
-        );
+    const isValid =
+        validation.valid && !missingProductLink;
 
-        return;
-    }
+    // 5. Calculate scheduled delivery time
+    const scheduledAt = isValid
+        ? getDMScheduledAt()
+        : null;
 
-    // 4. Send private reply
-    let response;
+    // 6. Atomically create scheduled delivery
+    let delivery;
 
     try {
-        response = await sendPrivateReply(
+        delivery = await Delivery.create({
+            automationId: automation._id,
+            instagramAccountId,
             commentId,
-            message
-        );
+            mediaId,
+            recipientId,
+
+            username,
+            commentText: text,
+
+            dmMessage: isValid ? message : null,
+
+            status: isValid ? "pending" : "failed",
+
+            scheduledAt,
+            processingStartedAt: null,
+
+            error: isValid
+                ? null
+                : missingProductLink
+                    ? "Product link is missing"
+                    : validation.error,
+        });
     } catch (error) {
-        const safeError = getSafeMetaError(error);
+        if (error.code === 11000) {
+            console.log("Duplicate comment ignored");
+            return;
+        }
 
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
-            {
-                status: "failed",
-                error: safeError,
-            }
-        );
+        throw error;
+    }
 
-        console.error("Private reply failed", {
+    if (!isValid) {
+        console.error("DM validation failed", {
             deliveryId: String(delivery._id),
-            error: safeError,
+            error: delivery.error,
         });
 
         return;
     }
 
-    // 5. Validate Meta's response
-    if (
-        typeof response?.message_id !== "string" ||
-        !response.message_id.trim()
-    ) {
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
-            {
-                status: "failed",
-                error:
-                    "Instagram returned an unexpected response. Delivery outcome is unconfirmed.",
-            }
-        );
-
-        return;
-    }
-
-    // 6. Record successful DM
-    await Delivery.findByIdAndUpdate(
-        delivery._id,
-        {
-            status: "sent",
-            messageId: response.message_id,
-            sentAt: new Date(),
-            error: null,
-        }
-    );
-
-    console.log("Private reply sent", {
+    console.log("Private DM scheduled", {
         deliveryId: String(delivery._id),
+        scheduledAt: scheduledAt.toISOString(),
     });
-
-    // 7. Process optional public reply independently
-    try {
-        await processPublicReply(
-            automation,
-            delivery,
-            commentId,
-            username
-        );
-    } catch (error) {
-        console.error(
-            "Public reply processing failed",
-            {
-                deliveryId: String(delivery._id),
-                name: error.name,
-            }
-        );
-    }
 };
 
-// Process public comment reply
-const processPublicReply = async (
-    automation,
-    delivery,
-    commentId,
-    username
-) => {
+// Find the currently active automation
+const getActiveAutomation = async (delivery) => {
+    return Automation.findOne({
+        _id: delivery.automationId,
+        instagramAccountId: delivery.instagramAccountId,
+        mediaId: delivery.mediaId,
+        isActive: true,
+    }).lean();
+};
+
+// Prepare optional public reply scheduling fields
+const preparePublicReply = (automation, delivery) => {
     if (!automation.publicReply?.enabled) {
-        return;
+        return {
+            "publicReply.status": "skipped",
+        };
     }
 
-    // NEW: Randomly select a public reply template
-    const selectedTemplate =
-        selectPublicReplyTemplate(
-            automation.publicReply
-        );
+    const selectedTemplate = selectPublicReplyTemplate(
+        automation.publicReply
+    );
 
-    // Handle missing reply configuration
     if (!selectedTemplate) {
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
-            {
-                "publicReply.status": "failed",
-                "publicReply.error":
-                    "No public reply messages configured",
-            }
-        );
-
-        return;
+        return {
+            "publicReply.status": "failed",
+            "publicReply.error":
+                "No public reply messages configured",
+        };
     }
 
-    // Render the selected template
     const message = renderTemplate(
         selectedTemplate,
         {
-            username,
+            username: delivery.username || "there",
         }
     );
 
@@ -362,88 +308,368 @@ const processPublicReply = async (
     );
 
     if (!validation.valid) {
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
+        return {
+            "publicReply.status": "failed",
+            "publicReply.error": validation.error,
+        };
+    }
+
+    return {
+        "publicReply.status": "pending",
+        "publicReply.template": selectedTemplate,
+        "publicReply.message": message,
+        "publicReply.scheduledAt":
+            getPublicReplyScheduledAt(),
+        "publicReply.processingStartedAt": null,
+        "publicReply.error": null,
+    };
+};
+
+// Process the next scheduled private DM
+const processNextScheduledDM = async () => {
+    const instagramAccountId =
+        process.env.INSTAGRAM_ACCOUNT_ID;
+
+    if (!isValidInstagramId(instagramAccountId)) {
+        return false;
+    }
+
+    const now = new Date();
+
+    // Atomically claim a due delivery
+    const delivery = await Delivery.findOneAndUpdate(
+        {
+            instagramAccountId,
+            status: "pending",
+            processingStartedAt: null,
+            scheduledAt: {
+                $type: "date",
+                $lte: now,
+            },
+        },
+        {
+            $set: {
+                processingStartedAt: now,
+            },
+        },
+        {
+            new: true,
+            sort: {
+                scheduledAt: 1,
+                _id: 1,
+            },
+        }
+    ).lean();
+
+    if (!delivery) {
+        return false;
+    }
+
+    const claimFilter = {
+        _id: delivery._id,
+        instagramAccountId,
+        status: "pending",
+        processingStartedAt:
+            delivery.processingStartedAt,
+    };
+
+    // Recheck whether automation is still active
+    const automation = await getActiveAutomation(
+        delivery
+    );
+
+    if (!automation) {
+        await Delivery.updateOne(
+            claimFilter,
             {
-                "publicReply.status": "failed",
-                "publicReply.error": validation.error,
+                $set: {
+                    status: "failed",
+                    error:
+                        "Automation was disabled or deleted before delivery",
+                },
             }
         );
 
-        return;
+        return true;
     }
 
-    // Mark public reply as pending
-    // NEW: Store selected template and rendered message
-    await Delivery.findByIdAndUpdate(
-        delivery._id,
+    // Validate the stored message
+    const validation = validateRenderedMessage(
+        delivery.dmMessage || "",
+        MAX_DM_LENGTH
+    );
+
+    if (!validation.valid) {
+        await Delivery.updateOne(
+            claimFilter,
+            {
+                $set: {
+                    status: "failed",
+                    error: validation.error,
+                },
+            }
+        );
+
+        return true;
+    }
+
+    let response;
+
+    try {
+        response = await sendPrivateReply(
+            delivery.commentId,
+            delivery.dmMessage
+        );
+    } catch (error) {
+        const safeError = getSafeMetaError(error);
+
+        await Delivery.updateOne(
+            claimFilter,
+            {
+                $set: {
+                    status: "failed",
+                    error: safeError,
+                },
+            }
+        );
+
+        console.error("Scheduled private DM failed", {
+            deliveryId: String(delivery._id),
+            error: safeError,
+        });
+
+        return true;
+    }
+
+    // Validate Meta's response
+    if (
+        typeof response?.message_id !== "string" ||
+        !response.message_id.trim()
+    ) {
+        await Delivery.updateOne(
+            claimFilter,
+            {
+                $set: {
+                    status: "failed",
+                    error:
+                        "Instagram returned an unexpected response. Delivery outcome is unconfirmed.",
+                },
+            }
+        );
+
+        return true;
+    }
+
+    // Prepare the optional public reply
+    let publicReplyFields;
+
+    try {
+        publicReplyFields = preparePublicReply(
+            automation,
+            delivery
+        );
+    } catch (error) {
+        publicReplyFields = {
+            "publicReply.status": "failed",
+            "publicReply.error":
+                "Unable to prepare public reply",
+        };
+    }
+
+    // Record successful DM and schedule public reply
+    // in a single atomic database update
+    await Delivery.updateOne(
+        claimFilter,
         {
-            "publicReply.status": "pending",
-            "publicReply.error": null,
-            "publicReply.template": selectedTemplate,
-            "publicReply.message": message,
+            $set: {
+                status: "sent",
+                messageId: response.message_id,
+                sentAt: new Date(),
+                error: null,
+
+                ...publicReplyFields,
+            },
         }
     );
+
+    console.log("Scheduled private DM sent", {
+        deliveryId: String(delivery._id),
+    });
+
+    if (publicReplyFields["publicReply.scheduledAt"]) {
+        console.log("Public reply scheduled", {
+            deliveryId: String(delivery._id),
+            scheduledAt:
+                publicReplyFields[
+                    "publicReply.scheduledAt"
+                ].toISOString(),
+        });
+    }
+
+    return true;
+};
+
+// Process the next scheduled public reply
+const processNextScheduledPublicReply = async () => {
+    const instagramAccountId =
+        process.env.INSTAGRAM_ACCOUNT_ID;
+
+    if (!isValidInstagramId(instagramAccountId)) {
+        return false;
+    }
+
+    const now = new Date();
+
+    // Atomically claim a due public reply
+    const delivery = await Delivery.findOneAndUpdate(
+        {
+            instagramAccountId,
+            status: "sent",
+
+            "publicReply.status": "pending",
+            "publicReply.processingStartedAt": null,
+
+            "publicReply.scheduledAt": {
+                $type: "date",
+                $lte: now,
+            },
+        },
+        {
+            $set: {
+                "publicReply.processingStartedAt": now,
+            },
+        },
+        {
+            new: true,
+            sort: {
+                "publicReply.scheduledAt": 1,
+                _id: 1,
+            },
+        }
+    ).lean();
+
+    if (!delivery) {
+        return false;
+    }
+
+    const claimFilter = {
+        _id: delivery._id,
+        instagramAccountId,
+        status: "sent",
+        "publicReply.status": "pending",
+        "publicReply.processingStartedAt":
+            delivery.publicReply.processingStartedAt,
+    };
+
+    // Recheck current automation configuration
+    const automation = await getActiveAutomation(
+        delivery
+    );
+
+    if (!automation?.publicReply?.enabled) {
+        await Delivery.updateOne(
+            claimFilter,
+            {
+                $set: {
+                    "publicReply.status": "skipped",
+                    "publicReply.error": null,
+                },
+            }
+        );
+
+        return true;
+    }
+
+    const message = delivery.publicReply.message;
+
+    const validation = validateRenderedMessage(
+        message || "",
+        MAX_PUBLIC_REPLY_LENGTH
+    );
+
+    if (!validation.valid) {
+        await Delivery.updateOne(
+            claimFilter,
+            {
+                $set: {
+                    "publicReply.status": "failed",
+                    "publicReply.error": validation.error,
+                },
+            }
+        );
+
+        return true;
+    }
 
     let response;
 
     try {
         response = await sendPublicReply(
-            commentId,
+            delivery.commentId,
             message
         );
     } catch (error) {
         const safeError = getSafeMetaError(error);
 
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
+        await Delivery.updateOne(
+            claimFilter,
             {
-                "publicReply.status": "failed",
-                "publicReply.error": safeError,
+                $set: {
+                    "publicReply.status": "failed",
+                    "publicReply.error": safeError,
+                },
             }
         );
 
-        console.error("Public reply failed", {
+        console.error("Scheduled public reply failed", {
             deliveryId: String(delivery._id),
             error: safeError,
         });
 
-        return;
+        return true;
     }
 
-    // Validate public reply response
+    // Validate Meta's response
     if (
         typeof response?.id !== "string" ||
         !response.id.trim()
     ) {
-        await Delivery.findByIdAndUpdate(
-            delivery._id,
+        await Delivery.updateOne(
+            claimFilter,
             {
-                "publicReply.status": "failed",
-                "publicReply.error":
-                    "Instagram returned an unexpected response. Reply outcome is unconfirmed.",
+                $set: {
+                    "publicReply.status": "failed",
+                    "publicReply.error":
+                        "Instagram returned an unexpected response. Reply outcome is unconfirmed.",
+                },
             }
         );
 
-        return;
+        return true;
     }
 
     // Record successful public reply
-    await Delivery.findByIdAndUpdate(
-        delivery._id,
+    await Delivery.updateOne(
+        claimFilter,
         {
-            "publicReply.status": "sent",
-            "publicReply.replyId": response.id,
-            "publicReply.sentAt": new Date(),
-            "publicReply.error": null,
+            $set: {
+                "publicReply.status": "sent",
+                "publicReply.replyId": response.id,
+                "publicReply.sentAt": new Date(),
+                "publicReply.error": null,
+            },
         }
     );
 
-    console.log("Public reply sent", {
+    console.log("Scheduled public reply sent", {
         deliveryId: String(delivery._id),
     });
+
+    return true;
 };
 
 module.exports = {
     processWebhook,
+    processNextScheduledDM,
+    processNextScheduledPublicReply,
 };
