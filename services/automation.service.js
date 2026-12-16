@@ -4,12 +4,18 @@ const Delivery = require("../models/delivery.model");
 
 const {
     sendPrivateReply,
+    sendPrivateReplyWithButton,
     sendPublicReply,
 } = require("./instagram.service");
 
 const {
     getSafeMetaError,
 } = require("../utils/meta-error");
+
+const {
+    createConversation,
+    getConversationPayload,
+} = require("./conversation.service");
 
 const {
     processMessagingEvent,
@@ -443,10 +449,107 @@ const processNextScheduledDM = async () => {
     let response;
 
     try {
-        response = await sendPrivateReply(
-            delivery.commentId,
-            delivery.dmMessage
-        );
+        // NEW: Follower-aware interactive DM
+        if (automation.followerVerification?.enabled) {
+            const config =
+                automation.followerVerification;
+
+            // Render the opening message
+            const openingMessage = renderTemplate(
+                config.openingMessage || "",
+                {
+                    username:
+                        delivery.username || "there",
+                }
+            );
+
+            // Validate the rendered opening message
+            const openingValidation =
+                validateRenderedMessage(
+                    openingMessage,
+                    640
+                );
+
+            if (
+                !openingValidation.valid ||
+                openingMessage.length > 640
+            ) {
+                throw new Error(
+                    "Invalid rendered opening message"
+                );
+            }
+
+            // Validate the button title
+            if (
+                typeof config.buttonTitle !== "string" ||
+                !config.buttonTitle.trim() ||
+                config.buttonTitle.length > 20
+            ) {
+                throw new Error(
+                    "Invalid product link button title"
+                );
+            }
+
+            // Validate the final product link message
+            if (
+                !automation.productLink?.trim() ||
+                !delivery.dmMessage.includes(
+                    automation.productLink
+                ) ||
+                Buffer.byteLength(
+                    delivery.dmMessage,
+                    "utf8"
+                ) > 1000
+            ) {
+                throw new Error(
+                    "Invalid final product link message"
+                );
+            }
+
+            // Create a persistent conversation
+            const conversation =
+                await createConversation(
+                    delivery,
+                    automation
+                );
+
+            // Send opening DM with interactive button
+            response = await sendPrivateReplyWithButton(
+                delivery.commentId,
+                openingMessage,
+                [
+                    {
+                        type: "postback",
+
+                        title: config.buttonTitle,
+
+                        payload: getConversationPayload(
+                            conversation._id
+                        ),
+                    },
+                ]
+            );
+
+            // Verify recipient ID consistency
+            if (
+                response?.recipient_id !==
+                delivery.recipientId
+            ) {
+                console.warn(
+                    "Private reply recipient ID mismatch or missing",
+                    {
+                        deliveryId: String(delivery._id),
+                    }
+                );
+            }
+        } else {
+            // Standard automation:
+            // Send the product link directly
+            response = await sendPrivateReply(
+                delivery.commentId,
+                delivery.dmMessage
+            );
+        }
     } catch (error) {
         const safeError = getSafeMetaError(error);
 

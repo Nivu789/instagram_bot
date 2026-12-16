@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 const Automation = require("../models/automation.model");
@@ -39,7 +40,7 @@ const invalidMediaResponse = (res) =>
       "Media does not belong to the configured Instagram account",
   });
 
-// NEW: Normalize existing public reply configurations
+// Normalize existing public reply configurations
 const normalizePublicReply = (publicReply) => {
   const legacyMessage =
     typeof publicReply?.message === "string"
@@ -52,8 +53,6 @@ const normalizePublicReply = (publicReply) => {
     ? [...publicReply.messages]
     : [];
 
-  // Prioritize multiple templates.
-  // Fall back to the legacy message for older records.
   const messages =
     existingMessages.length > 0
       ? existingMessages
@@ -64,14 +63,52 @@ const normalizePublicReply = (publicReply) => {
   return {
     enabled: publicReply?.enabled ?? false,
 
-    // Maintain backward compatibility
     message: messages[0] ?? "",
 
     messages,
   };
 };
 
-// NEW: Construct a complete automation payload
+// NEW: Normalize follower verification configuration
+const normalizeFollowerVerification = (config) => {
+  return {
+    enabled: config?.enabled ?? false,
+
+    openingMessage:
+      config?.openingMessage ??
+      "Hey {{username}}! 💗 Thanks for your interest! Tap below to get the product link.",
+
+    buttonTitle:
+      config?.buttonTitle ??
+      "Get product link",
+  };
+};
+
+// Normalize automation API responses
+const normalizeAutomation = (automation) => {
+  const data =
+    typeof automation.toObject === "function"
+      ? automation.toObject()
+      : automation;
+
+  return {
+    ...data,
+
+    triggerMode:
+      data.triggerMode ?? "keyword",
+
+    followerVerification:
+      normalizeFollowerVerification(
+        data.followerVerification
+      ),
+
+    publicReply: normalizePublicReply(
+      data.publicReply
+    ),
+  };
+};
+
+// Construct a complete automation payload
 const getAutomationPayload = (automation) => ({
   name: automation.name,
 
@@ -85,6 +122,12 @@ const getAutomationPayload = (automation) => ({
   message: automation.message,
 
   productLink: automation.productLink ?? "",
+
+  // NEW: Preserve follower verification configuration
+  followerVerification:
+    normalizeFollowerVerification(
+      automation.followerVerification
+    ),
 
   publicReply: normalizePublicReply(
     automation.publicReply
@@ -102,18 +145,8 @@ const getAutomations = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    const normalizedAutomations = automations.map(
-      (automation) => ({
-        ...automation,
-
-        triggerMode:
-          automation.triggerMode ?? "keyword",
-
-        publicReply: normalizePublicReply(
-          automation.publicReply
-        ),
-      })
-    );
+    const normalizedAutomations =
+      automations.map(normalizeAutomation);
 
     return res.status(200).json({
       success: true,
@@ -143,16 +176,7 @@ const getAutomation = async (req, res, next) => {
     return res.status(200).json({
       success: true,
 
-      data: {
-        ...automation,
-
-        triggerMode:
-          automation.triggerMode ?? "keyword",
-
-        publicReply: normalizePublicReply(
-          automation.publicReply
-        ),
-      },
+      data: normalizeAutomation(automation),
     });
   } catch (error) {
     next(error);
@@ -187,7 +211,8 @@ const createAutomation = async (req, res, next) => {
     return res.status(201).json({
       success: true,
       message: "Automation created successfully",
-      data: automation,
+
+      data: normalizeAutomation(automation),
     });
   } catch (error) {
     next(error);
@@ -213,8 +238,8 @@ const updateAutomation = async (req, res, next) => {
       return notFoundResponse(res);
     }
 
-    // Preserve existing configuration, including
-    // all public reply templates.
+    // Preserve existing configuration when fields
+    // are omitted from the update payload.
     const mergedPayload = {
       ...getAutomationPayload(automation),
 
@@ -226,7 +251,8 @@ const updateAutomation = async (req, res, next) => {
       mergedPayload.keywords = [];
     }
 
-    // Validate the complete automation
+    // Validate the complete merged automation,
+    // including follower verification rules.
     const validatedPayload =
       createAutomationSchema.parse(mergedPayload);
 
@@ -254,7 +280,8 @@ const updateAutomation = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Automation updated successfully",
-      data: automation,
+
+      data: normalizeAutomation(automation),
     });
   } catch (error) {
     next(error);
@@ -290,15 +317,15 @@ const toggleAutomation = async (req, res, next) => {
         });
 
       const mediaOwned = await verifyMediaOwnership(
-        automation.mediaId
+        validatedPayload.mediaId
       );
 
       if (!mediaOwned) {
         return invalidMediaResponse(res);
       }
 
-      // Save the normalized configuration.
-      // This also upgrades legacy reply configurations.
+      // Save normalized configurations.
+      // Also upgrades legacy automation records.
       automation.set(validatedPayload);
     } else {
       automation.isActive = false;
@@ -313,7 +340,7 @@ const toggleAutomation = async (req, res, next) => {
         ? "Automation enabled"
         : "Automation disabled",
 
-      data: automation,
+      data: normalizeAutomation(automation),
     });
   } catch (error) {
     next(error);

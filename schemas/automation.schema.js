@@ -1,3 +1,4 @@
+
 const { z } = require("zod");
 
 const {
@@ -44,14 +45,47 @@ const productLinkSchema = z
     }
   );
 
-// NEW: Individual public reply template
+// Default follower verification configuration
+const DEFAULT_FOLLOWER_VERIFICATION = {
+  enabled: false,
+
+  openingMessage:
+    "Hey {{username}}! 💗 Thanks for your interest! Tap below to get the product link.",
+
+  buttonTitle: "Get product link",
+};
+
+// NEW: Follower verification configuration
+const followerVerificationSchema = z
+  .object({
+    enabled: z.boolean(),
+
+    openingMessage: z
+      .string()
+      .trim()
+      .max(640, "Opening message is too long")
+      .default(
+        DEFAULT_FOLLOWER_VERIFICATION.openingMessage
+      ),
+
+    buttonTitle: z
+      .string()
+      .trim()
+      .max(20, "Button title cannot exceed 20 characters")
+      .default(
+        DEFAULT_FOLLOWER_VERIFICATION.buttonTitle
+      ),
+  })
+  .strict();
+
+// Individual public reply template
 const publicReplyMessageSchema = z
   .string()
   .trim()
   .min(1, "Public reply message cannot be empty")
   .max(1000, "Public reply message is too long");
 
-// UPDATED: Support multiple public reply templates
+// Multiple public reply templates
 const publicReplySchema = z
   .object({
     enabled: z.boolean(),
@@ -63,7 +97,6 @@ const publicReplySchema = z
       .max(1000)
       .optional(),
 
-    // NEW: Multiple reply templates
     messages: z
       .array(publicReplyMessageSchema)
       .max(10, "Maximum 10 public reply messages")
@@ -71,16 +104,14 @@ const publicReplySchema = z
         (messages) =>
           new Set(messages).size === messages.length,
         {
-          message: "Duplicate public reply messages are not allowed",
+          message:
+            "Duplicate public reply messages are not allowed",
         }
       )
       .optional(),
   })
   .strict()
   .transform((publicReply) => {
-    // Explicitly provided messages take priority.
-    // Fall back to the legacy message only when
-    // the messages field is absent.
     const messages =
       publicReply.messages ??
       (publicReply.message
@@ -90,14 +121,14 @@ const publicReplySchema = z
     return {
       enabled: publicReply.enabled,
 
-      // Keep the first template in the legacy field
-      // for compatibility with older consumers.
+      // Preserve legacy compatibility
       message: messages[0] ?? "",
 
       messages,
     };
   });
 
+// Common automation fields
 const automationFieldsSchema = z
   .object({
     name: z
@@ -128,12 +159,17 @@ const automationFieldsSchema = z
 
     productLink: productLinkSchema,
 
+    // NEW: Optional follower-aware automation
+    followerVerification:
+      followerVerificationSchema,
+
     publicReply: publicReplySchema,
 
     isActive: z.boolean(),
   })
   .strict();
 
+// Cross-field automation validation
 const validateAutomationRules = (data, ctx) => {
   // Keywords are required only in keyword mode
   if (
@@ -147,7 +183,7 @@ const validateAutomationRules = (data, ctx) => {
     });
   }
 
-  // UPDATED: Validate multiple public reply templates
+  // Validate public reply templates
   if (
     data.publicReply.enabled &&
     data.publicReply.messages.length === 0
@@ -159,9 +195,15 @@ const validateAutomationRules = (data, ctx) => {
     });
   }
 
+  // Check whether final message uses product link
+  const hasProductLinkPlaceholder =
+    /\{\{\s*productLink\s*\}\}/.test(
+      data.message
+    );
+
   // Validate product link placeholder
   if (
-    /\{\{\s*productLink\s*\}\}/.test(data.message) &&
+    hasProductLinkPlaceholder &&
     !data.productLink
   ) {
     ctx.addIssue({
@@ -170,6 +212,76 @@ const validateAutomationRules = (data, ctx) => {
       message:
         "Product link is required when using {{productLink}}",
     });
+  }
+
+  // NEW: Validate follower verification configuration
+  const followerVerification =
+    data.followerVerification;
+
+  if (followerVerification?.enabled) {
+    // Product link must be configured
+    if (
+      !data.productLink &&
+      !hasProductLinkPlaceholder
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["productLink"],
+        message:
+          "Product link is required when follower verification is enabled",
+      });
+    }
+
+    // Opening message must not be empty
+    if (!followerVerification.openingMessage) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          "followerVerification",
+          "openingMessage",
+        ],
+        message: "Opening message is required",
+      });
+    }
+
+    // Button title must not be empty
+    if (!followerVerification.buttonTitle) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          "followerVerification",
+          "buttonTitle",
+        ],
+        message: "Button title is required",
+      });
+    }
+
+    // Product link belongs in the final DM
+    if (
+      /\{\{\s*productLink\s*\}\}/.test(
+        followerVerification.openingMessage
+      )
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          "followerVerification",
+          "openingMessage",
+        ],
+        message:
+          "Use {{productLink}} in the final DM instead of the opening message",
+      });
+    }
+
+    // Final message must contain product link
+    if (!hasProductLinkPlaceholder) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["message"],
+        message:
+          "Final DM must contain {{productLink}} when follower verification is enabled",
+      });
+    }
   }
 };
 
@@ -183,7 +295,14 @@ const createAutomationSchema =
       keywords:
         automationFieldsSchema.shape.keywords.default([]),
 
-      productLink: productLinkSchema.default(""),
+      productLink:
+        productLinkSchema.default(""),
+
+      // NEW: Disabled by default
+      followerVerification:
+        followerVerificationSchema.default(
+          DEFAULT_FOLLOWER_VERIFICATION
+        ),
 
       publicReply: publicReplySchema.default({
         enabled: false,
@@ -211,7 +330,8 @@ const updateAutomationSchema =
     .refine(
       (data) => Object.keys(data).length > 0,
       {
-        message: "At least one field must be provided",
+        message:
+          "At least one field must be provided",
       }
     );
 

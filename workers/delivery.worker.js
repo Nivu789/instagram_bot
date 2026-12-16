@@ -1,5 +1,6 @@
 
 const Delivery = require("../models/delivery.model");
+const Conversation = require("../models/conversation.model");
 
 const {
     processNextScheduledDM,
@@ -17,7 +18,7 @@ let timer = null;
 let activeCycle = null;
 let lastRecoveryAt = 0;
 
-// Handle interrupted deliveries conservatively
+// Handle interrupted deliveries and conversations
 const recoverInterruptedJobs = async () => {
     const instagramAccountId =
         process.env.INSTAGRAM_ACCOUNT_ID;
@@ -26,11 +27,13 @@ const recoverInterruptedJobs = async () => {
         return;
     }
 
+    const now = new Date();
+
     const cutoff = new Date(
-        Date.now() - STALE_JOB_TIMEOUT_MS
+        now.getTime() - STALE_JOB_TIMEOUT_MS
     );
 
-    // Mark interrupted private DMs as unconfirmed
+    // 1. Mark interrupted private DMs as unconfirmed
     const dmResult = await Delivery.updateMany(
         {
             instagramAccountId,
@@ -52,7 +55,7 @@ const recoverInterruptedJobs = async () => {
         }
     );
 
-    // Mark interrupted public replies as unconfirmed
+    // 2. Mark interrupted public replies as unconfirmed
     const replyResult = await Delivery.updateMany(
         {
             instagramAccountId,
@@ -75,6 +78,52 @@ const recoverInterruptedJobs = async () => {
         }
     );
 
+    // 3. NEW: Recover interrupted conversations
+    const conversationResult =
+        await Conversation.updateMany(
+            {
+                instagramAccountId,
+
+                status: "processing",
+
+                processingStartedAt: {
+                    $type: "date",
+                    $lte: cutoff,
+                },
+            },
+            {
+                $set: {
+                    status: "failed",
+
+                    error:
+                        "Conversation interrupted. Product link delivery outcome is unconfirmed.",
+                },
+            }
+        );
+
+    // 4. NEW: Mark expired conversations
+    const expiredResult =
+        await Conversation.updateMany(
+            {
+                instagramAccountId,
+
+                status: "awaiting_interaction",
+
+                expiresAt: {
+                    $lte: now,
+                },
+            },
+            {
+                $set: {
+                    status: "expired",
+
+                    error:
+                        "Conversation expired before user interaction.",
+                },
+            }
+        );
+
+    // Log interrupted deliveries
     if (
         dmResult.modifiedCount > 0 ||
         replyResult.modifiedCount > 0
@@ -84,12 +133,31 @@ const recoverInterruptedJobs = async () => {
             publicReplies: replyResult.modifiedCount,
         });
     }
+
+    // Log interrupted conversations
+    if (conversationResult.modifiedCount > 0) {
+        console.warn(
+            "Interrupted conversations detected",
+            {
+                conversations:
+                    conversationResult.modifiedCount,
+            }
+        );
+    }
+
+    // Log expired conversations
+    if (expiredResult.modifiedCount > 0) {
+        console.log("Expired conversations detected", {
+            conversations:
+                expiredResult.modifiedCount,
+        });
+    }
 };
 
 // Process due jobs
 const processDeliveryCycle = async () => {
     try {
-        // Periodically check interrupted deliveries
+        // Periodically check interrupted jobs
         if (
             Date.now() - lastRecoveryAt >=
             RECOVERY_INTERVAL_MS
@@ -173,6 +241,8 @@ const startDeliveryWorker = () => {
     console.log("Delivery worker started", {
         pollIntervalMs: POLL_INTERVAL_MS,
         maxJobsPerCycle: MAX_JOBS_PER_CYCLE,
+        recoveryIntervalMs: RECOVERY_INTERVAL_MS,
+        staleJobTimeoutMs: STALE_JOB_TIMEOUT_MS,
     });
 
     scheduleNextCycle();

@@ -1,3 +1,8 @@
+
+const {
+    processConversationPostback,
+} = require("./conversation.service");
+
 const isValidInstagramId = (value) =>
     typeof value === "string" &&
     /^\d{1,50}$/.test(value);
@@ -30,22 +35,48 @@ const processMessagingEvent = async (
         return;
     }
 
-    // Ensure the message belongs to our connected account
-    if (recipientId !== instagramAccountId) {
+    // Validate connected Instagram account
+    if (
+        recipientId !== instagramAccountId ||
+        instagramAccountId !==
+            process.env.INSTAGRAM_ACCOUNT_ID
+    ) {
         return;
     }
 
-    // Handle button postbacks
+    // 1. Handle button postbacks
     if (event.postback) {
+        const payload = event.postback.payload;
+
+        if (
+            typeof payload !== "string" ||
+            !payload.trim()
+        ) {
+            return;
+        }
+
         console.log("Instagram postback received", {
-            hasPayload:
-                typeof event.postback.payload === "string",
+            hasPayload: true,
         });
 
+        // Handle InstaFlow product link buttons
+        if (
+            payload.startsWith("INSTAFLOW_GET_LINK:")
+        ) {
+            await processConversationPostback(
+                instagramAccountId,
+                event
+            );
+
+            return;
+        }
+
+        console.log("Unrecognized postback ignored");
+
         return;
     }
 
-    // Handle quick reply interactions
+    // 2. Handle quick reply interactions
     if (event.message?.quick_reply) {
         console.log("Instagram quick reply received", {
             hasPayload:
@@ -56,7 +87,7 @@ const processMessagingEvent = async (
         return;
     }
 
-    // Handle incoming text messages
+    // 3. Handle incoming text messages
     if (typeof event.message?.text === "string") {
         console.log("Instagram text message received", {
             hasMessageId:
@@ -67,7 +98,7 @@ const processMessagingEvent = async (
         return;
     }
 
-    // Handle attachments
+    // 4. Handle attachments
     if (Array.isArray(event.message?.attachments)) {
         console.log("Instagram attachment received", {
             attachmentCount:

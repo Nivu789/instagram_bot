@@ -17,6 +17,9 @@ const settingsRoutes = require("./routes/settings.routes");
 const Automation = require("./models/automation.model");
 const Delivery = require("./models/delivery.model");
 
+// NEW: Conversation model
+const Conversation = require("./models/conversation.model");
+
 const errorHandler = require("./middlewares/error.middleware");
 const authenticateAdmin = require("./middlewares/auth.middleware");
 
@@ -239,9 +242,13 @@ const startServer = async () => {
     return;
   }
 
+  // Initialize all required database indexes
   await Promise.all([
     Automation.createIndexes(),
     Delivery.createIndexes(),
+
+    // NEW: Initialize conversation indexes
+    Conversation.createIndexes(),
   ]);
 
   console.log("Database indexes initialized");

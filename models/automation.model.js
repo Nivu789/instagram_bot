@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 const automationSchema = new mongoose.Schema(
@@ -91,6 +92,29 @@ const automationSchema = new mongoose.Schema(
       maxlength: 2048,
     },
 
+    // NEW: Follower-aware interactive DM configuration
+    followerVerification: {
+      enabled: {
+        type: Boolean,
+        default: false,
+      },
+
+      openingMessage: {
+        type: String,
+        trim: true,
+        default:
+          "Hey {{username}}! 💗 Thanks for your interest! Tap below to get the product link.",
+        maxlength: 640,
+      },
+
+      buttonTitle: {
+        type: String,
+        trim: true,
+        default: "Get product link",
+        maxlength: 20,
+      },
+    },
+
     publicReply: {
       enabled: {
         type: Boolean,
@@ -105,7 +129,7 @@ const automationSchema = new mongoose.Schema(
         maxlength: 1000,
       },
 
-      // NEW: Multiple public reply templates
+      // Multiple public reply templates
       messages: {
         type: [
           {
@@ -154,8 +178,7 @@ const automationSchema = new mongoose.Schema(
   }
 );
 
-// Ensure enabled public replies have at least one template.
-// Support both legacy and new automations.
+// Validate public reply configuration
 automationSchema.pre("validate", function () {
   const publicReply = this.publicReply;
 
@@ -179,6 +202,58 @@ automationSchema.pre("validate", function () {
     this.invalidate(
       "publicReply.messages",
       "Add at least one public reply message"
+    );
+  }
+});
+
+// Validate follower verification configuration
+automationSchema.pre("validate", function () {
+  const config = this.followerVerification;
+
+  if (!config?.enabled) {
+    return;
+  }
+
+  if (!this.productLink?.trim()) {
+    this.invalidate(
+      "productLink",
+      "Product link is required when follower verification is enabled"
+    );
+  }
+
+  if (!config.openingMessage?.trim()) {
+    this.invalidate(
+      "followerVerification.openingMessage",
+      "Opening message is required"
+    );
+  }
+
+  if (!config.buttonTitle?.trim()) {
+    this.invalidate(
+      "followerVerification.buttonTitle",
+      "Button title is required"
+    );
+  }
+
+  if (
+    /\{\{\s*productLink\s*\}\}/.test(
+      config.openingMessage || ""
+    )
+  ) {
+    this.invalidate(
+      "followerVerification.openingMessage",
+      "Use the product link placeholder in the final DM instead"
+    );
+  }
+
+  if (
+    !/\{\{\s*productLink\s*\}\}/.test(
+      this.message || ""
+    )
+  ) {
+    this.invalidate(
+      "message",
+      "Final DM must contain the product link placeholder"
     );
   }
 });
