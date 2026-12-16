@@ -1,6 +1,11 @@
 
 const mongoose = require("mongoose");
 
+const DEFAULT_FOLLOW_INVITATION =
+  "Hey bestie! 💕 I'd love to have you as part of my little community!\n\n" +
+  "Follow me for more affordable finds, beauty recommendations and amazing deals. ✨\n\n" +
+  "You can continue to your product link below.";
+
 const automationSchema = new mongoose.Schema(
   {
     name: {
@@ -92,7 +97,7 @@ const automationSchema = new mongoose.Schema(
       maxlength: 2048,
     },
 
-    // NEW: Follower-aware interactive DM configuration
+    // Follower-aware interactive DM configuration
     followerVerification: {
       enabled: {
         type: Boolean,
@@ -112,6 +117,14 @@ const automationSchema = new mongoose.Schema(
         trim: true,
         default: "Get product link",
         maxlength: 20,
+      },
+
+      // NEW: Configurable follow invitation
+      followInvitationMessage: {
+        type: String,
+        trim: true,
+        default: DEFAULT_FOLLOW_INVITATION,
+        maxlength: 640,
       },
     },
 
@@ -235,6 +248,14 @@ automationSchema.pre("validate", function () {
     );
   }
 
+  // NEW: Validate follow invitation message
+  if (!config.followInvitationMessage?.trim()) {
+    this.invalidate(
+      "followerVerification.followInvitationMessage",
+      "Follow invitation message is required"
+    );
+  }
+
   if (
     /\{\{\s*productLink\s*\}\}/.test(
       config.openingMessage || ""
@@ -243,6 +264,18 @@ automationSchema.pre("validate", function () {
     this.invalidate(
       "followerVerification.openingMessage",
       "Use the product link placeholder in the final DM instead"
+    );
+  }
+
+  // NEW: Invitation currently supports plain text only
+  if (
+    /\{\{[\s\S]*?\}\}/.test(
+      config.followInvitationMessage || ""
+    )
+  ) {
+    this.invalidate(
+      "followerVerification.followInvitationMessage",
+      "Follow invitation message must not contain template placeholders"
     );
   }
 

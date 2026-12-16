@@ -1,6 +1,7 @@
 
 const {
     processConversationPostback,
+    isConversationPayload,
 } = require("./conversation.service");
 
 const isValidInstagramId = (value) =>
@@ -59,10 +60,9 @@ const processMessagingEvent = async (
             hasPayload: true,
         });
 
-        // Handle InstaFlow product link buttons
-        if (
-            payload.startsWith("INSTAFLOW_GET_LINK:")
-        ) {
+        // Handle all supported InstaFlow
+        // conversation button interactions
+        if (isConversationPayload(payload)) {
             await processConversationPostback(
                 instagramAccountId,
                 event

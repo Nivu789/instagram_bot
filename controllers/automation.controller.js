@@ -13,6 +13,11 @@ const {
   verifyMediaOwnership,
 } = require("../services/instagram.service");
 
+const DEFAULT_FOLLOW_INVITATION =
+  "Hey bestie! 💕 I'd love to have you as part of my little community!\n\n" +
+  "Follow me for more affordable finds, beauty recommendations and amazing deals. ✨\n\n" +
+  "You can continue to your product link below.";
+
 const accountFilter = () => ({
   instagramAccountId:
     process.env.INSTAGRAM_ACCOUNT_ID,
@@ -69,7 +74,7 @@ const normalizePublicReply = (publicReply) => {
   };
 };
 
-// NEW: Normalize follower verification configuration
+// Normalize follower verification configuration
 const normalizeFollowerVerification = (config) => {
   return {
     enabled: config?.enabled ?? false,
@@ -81,6 +86,11 @@ const normalizeFollowerVerification = (config) => {
     buttonTitle:
       config?.buttonTitle ??
       "Get product link",
+
+    // NEW: Preserve custom follow invitation
+    followInvitationMessage:
+      config?.followInvitationMessage ??
+      DEFAULT_FOLLOW_INVITATION,
   };
 };
 
@@ -123,7 +133,6 @@ const getAutomationPayload = (automation) => ({
 
   productLink: automation.productLink ?? "",
 
-  // NEW: Preserve follower verification configuration
   followerVerification:
     normalizeFollowerVerification(
       automation.followerVerification
@@ -238,12 +247,22 @@ const updateAutomation = async (req, res, next) => {
       return notFoundResponse(res);
     }
 
-    // Preserve existing configuration when fields
-    // are omitted from the update payload.
+    // Retrieve the complete existing configuration
+    const existingPayload =
+      getAutomationPayload(automation);
+
+    // Preserve existing fields omitted from updates
     const mergedPayload = {
-      ...getAutomationPayload(automation),
+      ...existingPayload,
 
       ...updates,
+
+      // NEW: Merge nested follower verification fields
+      followerVerification: {
+        ...existingPayload.followerVerification,
+
+        ...(updates.followerVerification ?? {}),
+      },
     };
 
     // Clear keywords in any-comment mode
@@ -251,8 +270,7 @@ const updateAutomation = async (req, res, next) => {
       mergedPayload.keywords = [];
     }
 
-    // Validate the complete merged automation,
-    // including follower verification rules.
+    // Validate the complete merged automation
     const validatedPayload =
       createAutomationSchema.parse(mergedPayload);
 

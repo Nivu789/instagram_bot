@@ -53,9 +53,15 @@ const DEFAULT_FOLLOWER_VERIFICATION = {
     "Hey {{username}}! 💗 Thanks for your interest! Tap below to get the product link.",
 
   buttonTitle: "Get product link",
+
+  // NEW: Default follow invitation
+  followInvitationMessage:
+    "Hey bestie! 💕 I'd love to have you as part of my little community!\n\n" +
+    "Follow me for more affordable finds, beauty recommendations and amazing deals. ✨\n\n" +
+    "You can continue to your product link below.",
 };
 
-// NEW: Follower verification configuration
+// Follower verification configuration
 const followerVerificationSchema = z
   .object({
     enabled: z.boolean(),
@@ -74,6 +80,18 @@ const followerVerificationSchema = z
       .max(20, "Button title cannot exceed 20 characters")
       .default(
         DEFAULT_FOLLOWER_VERIFICATION.buttonTitle
+      ),
+
+    // NEW: Configurable follow invitation
+    followInvitationMessage: z
+      .string()
+      .trim()
+      .max(
+        640,
+        "Follow invitation message cannot exceed 640 characters"
+      )
+      .default(
+        DEFAULT_FOLLOWER_VERIFICATION.followInvitationMessage
       ),
   })
   .strict();
@@ -159,7 +177,6 @@ const automationFieldsSchema = z
 
     productLink: productLinkSchema,
 
-    // NEW: Optional follower-aware automation
     followerVerification:
       followerVerificationSchema,
 
@@ -214,7 +231,7 @@ const validateAutomationRules = (data, ctx) => {
     });
   }
 
-  // NEW: Validate follower verification configuration
+  // Validate follower verification configuration
   const followerVerification =
     data.followerVerification;
 
@@ -253,6 +270,35 @@ const validateAutomationRules = (data, ctx) => {
           "buttonTitle",
         ],
         message: "Button title is required",
+      });
+    }
+
+    // NEW: Follow invitation must not be empty
+    if (!followerVerification.followInvitationMessage) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          "followerVerification",
+          "followInvitationMessage",
+        ],
+        message: "Follow invitation message is required",
+      });
+    }
+
+    // NEW: Follow invitation supports plain text only
+    if (
+      /\{\{[\s\S]*?\}\}/.test(
+        followerVerification.followInvitationMessage
+      )
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: [
+          "followerVerification",
+          "followInvitationMessage",
+        ],
+        message:
+          "Follow invitation message must not contain template placeholders",
       });
     }
 
@@ -298,7 +344,7 @@ const createAutomationSchema =
       productLink:
         productLinkSchema.default(""),
 
-      // NEW: Disabled by default
+      // Disabled by default
       followerVerification:
         followerVerificationSchema.default(
           DEFAULT_FOLLOWER_VERIFICATION
@@ -324,9 +370,49 @@ const createAutomationSchema =
     }));
 
 // Update automation
+// Update automation
 const updateAutomationSchema =
   automationFieldsSchema
     .partial()
+    .extend({
+      followerVerification: z
+        .object({
+          enabled: z.boolean().optional(),
+
+          openingMessage: z
+            .string()
+            .trim()
+            .max(640, "Opening message is too long")
+            .optional(),
+
+          buttonTitle: z
+            .string()
+            .trim()
+            .max(
+              20,
+              "Button title cannot exceed 20 characters"
+            )
+            .optional(),
+
+          followInvitationMessage: z
+            .string()
+            .trim()
+            .max(
+              640,
+              "Follow invitation message cannot exceed 640 characters"
+            )
+            .optional(),
+        })
+        .strict()
+        .refine(
+          (config) => Object.keys(config).length > 0,
+          {
+            message:
+              "Provide at least one follower verification field",
+          }
+        )
+        .optional(),
+    })
     .refine(
       (data) => Object.keys(data).length > 0,
       {

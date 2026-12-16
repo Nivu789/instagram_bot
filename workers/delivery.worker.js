@@ -78,7 +78,7 @@ const recoverInterruptedJobs = async () => {
         }
     );
 
-    // 3. NEW: Recover interrupted conversations
+    // 3. Recover interrupted conversations
     const conversationResult =
         await Conversation.updateMany(
             {
@@ -95,14 +95,19 @@ const recoverInterruptedJobs = async () => {
                 $set: {
                     status: "failed",
 
+                    // UPDATED: Covers both invitation
+                    // and final product link delivery
                     error:
-                        "Conversation interrupted. Product link delivery outcome is unconfirmed.",
+                        "Conversation interrupted. Message delivery outcome is unconfirmed.",
+
+                    processingStartedAt: null,
                 },
             }
         );
 
-    // 4. NEW: Mark expired conversations
-    const expiredResult =
+    // 4. Mark expired conversations waiting for
+    // the initial product link button interaction
+    const expiredInteractionResult =
         await Conversation.updateMany(
             {
                 instagramAccountId,
@@ -119,6 +124,33 @@ const recoverInterruptedJobs = async () => {
 
                     error:
                         "Conversation expired before user interaction.",
+
+                    processingStartedAt: null,
+                },
+            }
+        );
+
+    // 5. NEW: Mark expired conversations waiting
+    // for the Continue to link button interaction
+    const expiredConfirmationResult =
+        await Conversation.updateMany(
+            {
+                instagramAccountId,
+
+                status: "awaiting_link_confirmation",
+
+                expiresAt: {
+                    $lte: now,
+                },
+            },
+            {
+                $set: {
+                    status: "expired",
+
+                    error:
+                        "Conversation expired before product link confirmation.",
+
+                    processingStartedAt: null,
                 },
             }
         );
@@ -146,10 +178,19 @@ const recoverInterruptedJobs = async () => {
     }
 
     // Log expired conversations
-    if (expiredResult.modifiedCount > 0) {
+    const totalExpiredConversations =
+        expiredInteractionResult.modifiedCount +
+        expiredConfirmationResult.modifiedCount;
+
+    if (totalExpiredConversations > 0) {
         console.log("Expired conversations detected", {
-            conversations:
-                expiredResult.modifiedCount,
+            conversations: totalExpiredConversations,
+
+            awaitingInteraction:
+                expiredInteractionResult.modifiedCount,
+
+            awaitingLinkConfirmation:
+                expiredConfirmationResult.modifiedCount,
         });
     }
 };
