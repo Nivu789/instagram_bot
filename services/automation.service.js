@@ -12,6 +12,10 @@ const {
 } = require("../utils/meta-error");
 
 const {
+    processMessagingEvent,
+} = require("./messaging.service");
+
+const {
     renderTemplate,
     validateRenderedMessage,
     MAX_DM_LENGTH,
@@ -78,7 +82,7 @@ const selectPublicReplyTemplate = (publicReply) => {
     return templates[randomIndex];
 };
 
-// Process incoming webhook
+// Process incoming Instagram webhook events
 const processWebhook = async (body) => {
     if (
         !body ||
@@ -89,50 +93,73 @@ const processWebhook = async (body) => {
     }
 
     for (const entry of body.entry) {
-        if (
-            !entry ||
-            typeof entry !== "object"
-        ) {
+        if (!entry || typeof entry !== "object") {
             continue;
         }
 
         const instagramAccountId = entry.id;
 
+        // Validate connected Instagram account
         if (
             !isValidInstagramId(instagramAccountId) ||
             instagramAccountId !==
-                process.env.INSTAGRAM_ACCOUNT_ID ||
-            !Array.isArray(entry.changes)
+                process.env.INSTAGRAM_ACCOUNT_ID
         ) {
             continue;
         }
 
-        for (const change of entry.changes) {
-            if (
-                !change ||
-                change.field !== "comments" ||
-                !change.value ||
-                typeof change.value !== "object"
-            ) {
-                continue;
-            }
+        // 1. Process comment events
+        if (Array.isArray(entry.changes)) {
+            for (const change of entry.changes) {
+                if (
+                    !change ||
+                    change.field !== "comments" ||
+                    !change.value ||
+                    typeof change.value !== "object"
+                ) {
+                    continue;
+                }
 
-            try {
-                await processComment(
-                    instagramAccountId,
-                    change.value
-                );
-            } catch (error) {
-                console.error(
-                    "Comment processing failed",
-                    {
-                        name: error.name,
-                        code:
-                            typeof error.code === "number"
-                                ? error.code
-                                : undefined,
-                    }
-                );
+                try {
+                    await processComment(
+                        instagramAccountId,
+                        change.value
+                    );
+                } catch (error) {
+                    console.error(
+                        "Comment processing failed",
+                        {
+                            name: error.name,
+                            code:
+                                typeof error.code === "number"
+                                    ? error.code
+                                    : undefined,
+                        }
+                    );
+                }
+            }
+        }
+
+        // 2. Process incoming messaging events
+        if (Array.isArray(entry.messaging)) {
+            for (const event of entry.messaging) {
+                try {
+                    await processMessagingEvent(
+                        instagramAccountId,
+                        event
+                    );
+                } catch (error) {
+                    console.error(
+                        "Messaging event processing failed",
+                        {
+                            name: error.name,
+                            code:
+                                typeof error.code === "number"
+                                    ? error.code
+                                    : undefined,
+                        }
+                    );
+                }
             }
         }
     }
